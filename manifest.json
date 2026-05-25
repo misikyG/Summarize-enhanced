@@ -1,0 +1,12 @@
+{
+  "display_name": "總結助手",
+  "loading_order": 5000,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "阿包",
+  "version": "3.0.0",
+  "homePage": "",
+  "description": "總結助手 -  進行聊天內容總結並儲存至世界書"
+}
