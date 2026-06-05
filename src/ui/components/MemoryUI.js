@@ -276,6 +276,10 @@ export class MemoryUI {
             changed = true;
         }
 
+        if (changed) {
+            this.queueChatMetadataPersist();
+        }
+
         return changed;
     }
 
@@ -302,14 +306,31 @@ export class MemoryUI {
 
     getLastSummarizedFloor() {
         const scopedValue = this.getScopedChatStateValue(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY);
-        const metadataCandidate = Number(this.getFromChatMetadata(CHAT_META_LAST_SUMMARIZED_FLOOR_KEY));
+        const metadataRawValue = this.getFromChatMetadata(CHAT_META_LAST_SUMMARIZED_FLOOR_KEY);
+
+        if (metadataRawValue === null) {
+            if (Number.isInteger(scopedValue)) {
+                this.removeScopedChatStateValue(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY);
+            }
+            return null;
+        }
+
+        const metadataExists = metadataRawValue !== undefined;
+        const metadataCandidate = metadataRawValue === '' ? Number.NaN : Number(metadataRawValue);
         const metadataValue = Number.isInteger(metadataCandidate) ? metadataCandidate : null;
 
-        if (Number.isInteger(metadataValue)) {
+        if (metadataExists && Number.isInteger(metadataValue)) {
             if (!Number.isInteger(scopedValue) || scopedValue !== metadataValue) {
                 this.setScopedChatStateValue(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY, metadataValue);
             }
             return metadataValue;
+        }
+
+        if (metadataExists) {
+            if (Number.isInteger(scopedValue)) {
+                this.removeScopedChatStateValue(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY);
+            }
+            return null;
         }
 
         if (Number.isInteger(scopedValue)) {
@@ -334,13 +355,14 @@ export class MemoryUI {
 
     clearLastSummarizedFloor() {
         this.removeScopedChatStateValue(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY);
-        this.removeFromChatMetadata(CHAT_META_LAST_SUMMARIZED_FLOOR_KEY);
+        this.saveToChatMetadata(CHAT_META_LAST_SUMMARIZED_FLOOR_KEY, null);
         this.queueChatMetadataPersist();
     }
 
     removeCurrentScopedSummaryHistory() {
         this.removeScopedChatStateValue(SCOPED_SUMMARY_HISTORY_CACHE_KEY);
-        this.removeFromChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY);
+        this.saveToChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY, []);
+        this.queueChatMetadataPersist();
     }
 
     getScopedChatStateCache(cacheKey) {
@@ -418,40 +440,121 @@ export class MemoryUI {
         };
     }
 
-    getSummaryHistory() {
-        const scopedValue = this.getScopedChatStateValue(SCOPED_SUMMARY_HISTORY_CACHE_KEY);
-        if (Array.isArray(scopedValue)) {
-            return scopedValue
-                .map((item, index) => this.normalizeSummaryHistoryItem(item, `scoped_${index}`))
-                .filter(Boolean);
-        }
-
-        const legacyValue = this.getFromChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY);
-        if (!Array.isArray(legacyValue)) {
+    normalizeSummaryHistoryList(items = [], prefix = 'summary') {
+        if (!Array.isArray(items)) {
             return [];
         }
 
-        const normalized = legacyValue
-            .map((item, index) => this.normalizeSummaryHistoryItem(item, `legacy_${index}`))
+        return items
+            .map((item, index) => this.normalizeSummaryHistoryItem(item, `${prefix}_${index}`))
             .filter(Boolean);
+    }
 
-        if (normalized.length > 0) {
-            this.setScopedChatStateValue(SCOPED_SUMMARY_HISTORY_CACHE_KEY, normalized);
+    getSummaryHistoryLatestTimestamp(items = []) {
+        let latest = 0;
+
+        for (const item of items) {
+            const stamp = Number(item?.updatedAt ?? item?.createdAt ?? 0);
+            if (Number.isFinite(stamp) && stamp > latest) {
+                latest = stamp;
+            }
         }
 
-        return normalized;
+        return latest;
+    }
+
+    areSummaryHistoryListsEqual(left = [], right = []) {
+        if (left.length !== right.length) {
+            return false;
+        }
+
+        for (let index = 0; index < left.length; index += 1) {
+            const leftItem = left[index] || {};
+            const rightItem = right[index] || {};
+
+            const leftRange = leftItem.floorRange;
+            const rightRange = rightItem.floorRange;
+            const leftStart = Number.isInteger(leftRange?.start) ? leftRange.start : null;
+            const leftEnd = Number.isInteger(leftRange?.end) ? leftRange.end : null;
+            const rightStart = Number.isInteger(rightRange?.start) ? rightRange.start : null;
+            const rightEnd = Number.isInteger(rightRange?.end) ? rightRange.end : null;
+
+            if (String(leftItem.id || '') !== String(rightItem.id || '')) {
+                return false;
+            }
+
+            if (String(leftItem.text || '') !== String(rightItem.text || '')) {
+                return false;
+            }
+
+            if ((leftItem.included !== false) !== (rightItem.included !== false)) {
+                return false;
+            }
+
+            if (leftStart !== rightStart || leftEnd !== rightEnd) {
+                return false;
+            }
+
+            if (Number(leftItem.createdAt || 0) !== Number(rightItem.createdAt || 0)) {
+                return false;
+            }
+
+            if (Number(leftItem.updatedAt || 0) !== Number(rightItem.updatedAt || 0)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    getSummaryHistory() {
+        const scopedValue = this.getScopedChatStateValue(SCOPED_SUMMARY_HISTORY_CACHE_KEY);
+        const scopedHistory = this.normalizeSummaryHistoryList(scopedValue, 'scoped');
+
+        const metadataValue = this.getFromChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY);
+        const metadataExists = metadataValue !== undefined;
+
+        if (!metadataExists) {
+            if (Array.isArray(scopedValue) && scopedHistory.length > 0) {
+                this.saveToChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY, scopedHistory);
+                this.queueChatMetadataPersist();
+            }
+            return scopedHistory;
+        }
+
+        const metadataHistory = Array.isArray(metadataValue)
+            ? this.normalizeSummaryHistoryList(metadataValue, 'metadata')
+            : [];
+        const scopedExists = Array.isArray(scopedValue);
+
+        let resolvedHistory = metadataHistory;
+        if (metadataHistory.length > 0 && scopedHistory.length > 0) {
+            const scopedLatest = this.getSummaryHistoryLatestTimestamp(scopedHistory);
+            const metadataLatest = this.getSummaryHistoryLatestTimestamp(metadataHistory);
+            if (scopedLatest > metadataLatest) {
+                resolvedHistory = scopedHistory;
+            }
+        }
+
+        if (!scopedExists || !this.areSummaryHistoryListsEqual(scopedHistory, resolvedHistory)) {
+            this.setScopedChatStateValue(SCOPED_SUMMARY_HISTORY_CACHE_KEY, resolvedHistory);
+        }
+
+        if (!this.areSummaryHistoryListsEqual(metadataHistory, resolvedHistory)) {
+            this.saveToChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY, resolvedHistory);
+            this.queueChatMetadataPersist();
+        }
+
+        return resolvedHistory;
     }
 
     saveSummaryHistory(items = []) {
-        const normalizedItems = Array.isArray(items)
-            ? items
-                .map((item, index) => this.normalizeSummaryHistoryItem(item, `normalized_${index}`))
-                .filter(Boolean)
-                .slice(-SUMMARY_HISTORY_MAX_ITEMS)
-            : [];
+        const normalizedItems = this.normalizeSummaryHistoryList(items, 'normalized')
+            .slice(-SUMMARY_HISTORY_MAX_ITEMS);
 
         this.setScopedChatStateValue(SCOPED_SUMMARY_HISTORY_CACHE_KEY, normalizedItems);
         this.saveToChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY, normalizedItems);
+        this.queueChatMetadataPersist();
         this.updateSummaryHistoryCounter(normalizedItems.length);
         return normalizedItems;
     }
@@ -1209,40 +1312,70 @@ export class MemoryUI {
         return this.encodeApiProfileSelection(memoryConfig?.stConnectionProfile || '');
     }
 
+    normalizeSpecifiedWorldBookSelection(value = '') {
+        return String(value || '').trim();
+    }
+
     getScopedSpecifiedWorldBookSelection() {
-        const scopedValue = this.getScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY);
-        if (typeof scopedValue === 'string') {
-            return scopedValue.trim();
+        const scopedRawValue = this.getScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY);
+        const scopedValue = typeof scopedRawValue === 'string'
+            ? this.normalizeSpecifiedWorldBookSelection(scopedRawValue)
+            : '';
+        const metadataRawValue = this.getFromChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY);
+        const metadataExists = metadataRawValue !== undefined;
+
+        if (metadataExists) {
+            const metadataValue = this.normalizeSpecifiedWorldBookSelection(metadataRawValue);
+            if (metadataValue) {
+                if (scopedValue !== metadataValue) {
+                    this.setScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY, metadataValue);
+                }
+            } else if (typeof scopedRawValue === 'string') {
+                this.removeScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY);
+            }
+
+            return metadataValue;
         }
 
-        const legacyValue = this.getFromChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY);
-        if (typeof legacyValue !== 'string') {
-            return '';
+        if (scopedValue) {
+            this.saveToChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY, scopedValue);
+            this.queueChatMetadataPersist();
         }
 
-        const normalized = legacyValue.trim();
-        if (normalized) {
-            this.setScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY, normalized);
-        }
-
-        return normalized;
+        return scopedValue;
     }
 
     saveCurrentScopedSpecifiedWorldBookSelection(bookName = '') {
-        const normalized = String(bookName || '').trim();
+        const normalized = this.normalizeSpecifiedWorldBookSelection(bookName);
+        const scopedRawValue = this.getScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY);
+        const scopedValue = typeof scopedRawValue === 'string'
+            ? this.normalizeSpecifiedWorldBookSelection(scopedRawValue)
+            : '';
+        const metadataValue = this.normalizeSpecifiedWorldBookSelection(
+            this.getFromChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY),
+        );
+        let shouldPersistMetadata = false;
 
         if (normalized) {
-            this.setScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY, normalized);
-            this.saveToChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY, normalized);
-            return;
+            if (scopedValue !== normalized) {
+                this.setScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY, normalized);
+            }
+        } else if (typeof scopedRawValue === 'string') {
+            this.removeScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY);
         }
 
-        this.removeCurrentScopedSpecifiedWorldBookSelection();
+        if (metadataValue !== normalized || this.getFromChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY) === undefined) {
+            this.saveToChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY, normalized);
+            shouldPersistMetadata = true;
+        }
+
+        if (shouldPersistMetadata) {
+            this.queueChatMetadataPersist();
+        }
     }
 
     removeCurrentScopedSpecifiedWorldBookSelection() {
-        this.removeScopedChatStateValue(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY);
-        this.removeFromChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY);
+        this.saveCurrentScopedSpecifiedWorldBookSelection('');
     }
 
     applySpecifiedWorldBookSelection(bookName = '') {
@@ -1287,6 +1420,32 @@ export class MemoryUI {
         };
     }
 
+    isReferenceWorldBookSelectionEmpty(value) {
+        const normalized = this.normalizeReferenceWorldBookSelection(value);
+        return !normalized.enabled
+            && !normalized.bookName
+            && normalized.entryIds.length === 0;
+    }
+
+    areReferenceWorldBookSelectionsEqual(left, right) {
+        const normalizedLeft = this.normalizeReferenceWorldBookSelection(left);
+        const normalizedRight = this.normalizeReferenceWorldBookSelection(right);
+
+        if (normalizedLeft.enabled !== normalizedRight.enabled) {
+            return false;
+        }
+
+        if (normalizedLeft.bookName !== normalizedRight.bookName) {
+            return false;
+        }
+
+        if (normalizedLeft.entryIds.length !== normalizedRight.entryIds.length) {
+            return false;
+        }
+
+        return normalizedLeft.entryIds.every((entryId, index) => entryId === normalizedRight.entryIds[index]);
+    }
+
     getScopedReferenceWorldBookSettingsCache() {
         if (!this.settings?.memory || typeof this.settings.memory !== 'object') {
             this.settings.memory = createDefaultMemorySettings();
@@ -1303,47 +1462,72 @@ export class MemoryUI {
     getScopedReferenceWorldBookSelection() {
         const key = this.getCurrentWorldBookScopeCacheKey();
         const cache = this.getScopedReferenceWorldBookSettingsCache();
+        const scopedExists = !!(key && Object.prototype.hasOwnProperty.call(cache, key));
+        const scopedValue = scopedExists
+            ? this.normalizeReferenceWorldBookSelection(cache[key])
+            : null;
+        const metadataValue = this.getFromChatMetadata(CHAT_META_REFERENCE_WORLD_BOOK_KEY);
+        const metadataExists = metadataValue !== undefined;
 
-        if (key && Object.prototype.hasOwnProperty.call(cache, key)) {
-            return this.normalizeReferenceWorldBookSelection(cache[key]);
+        if (metadataExists) {
+            const normalizedMetadataValue = this.normalizeReferenceWorldBookSelection(metadataValue);
+
+            if (!scopedExists || !this.areReferenceWorldBookSelectionsEqual(scopedValue, normalizedMetadataValue)) {
+                if (this.isReferenceWorldBookSelectionEmpty(normalizedMetadataValue)) {
+                    this.removeScopedChatStateValue(SCOPED_REFERENCE_WORLD_BOOK_SETTINGS_CACHE_KEY);
+                } else {
+                    this.setScopedChatStateValue(SCOPED_REFERENCE_WORLD_BOOK_SETTINGS_CACHE_KEY, normalizedMetadataValue);
+                }
+            }
+
+            return normalizedMetadataValue;
         }
 
-        const metadataValue = this.getFromChatMetadata(CHAT_META_REFERENCE_WORLD_BOOK_KEY);
-        if (metadataValue !== undefined) {
-            return this.normalizeReferenceWorldBookSelection(metadataValue);
+        if (scopedExists) {
+            this.saveToChatMetadata(CHAT_META_REFERENCE_WORLD_BOOK_KEY, scopedValue);
+            this.queueChatMetadataPersist();
+            return scopedValue;
         }
 
         return this.normalizeReferenceWorldBookSelection(this.settings?.selected_content?.worldInfo);
     }
 
     saveCurrentScopedReferenceWorldBookSelection(value) {
-        const key = this.getCurrentWorldBookScopeCacheKey();
-        if (!key) return;
-
-        const cache = this.getScopedReferenceWorldBookSettingsCache();
         const normalized = this.normalizeReferenceWorldBookSelection(value);
-        const shouldRemove = !normalized.enabled
-            && !normalized.bookName
-            && normalized.entryIds.length === 0;
+        const shouldRemove = this.isReferenceWorldBookSelectionEmpty(normalized);
+        const scopedCache = this.getScopedReferenceWorldBookSettingsCache();
+        const key = this.getCurrentWorldBookScopeCacheKey();
+        const scopedExists = !!(key && Object.prototype.hasOwnProperty.call(scopedCache, key));
+        const scopedValue = scopedExists
+            ? this.normalizeReferenceWorldBookSelection(scopedCache[key])
+            : null;
+        const metadataValue = this.getFromChatMetadata(CHAT_META_REFERENCE_WORLD_BOOK_KEY);
+        let shouldPersistMetadata = false;
 
         if (shouldRemove) {
-            if (Object.prototype.hasOwnProperty.call(cache, key)) {
-                delete cache[key];
+            if (scopedExists) {
+                this.removeScopedChatStateValue(SCOPED_REFERENCE_WORLD_BOOK_SETTINGS_CACHE_KEY);
             }
-            return;
+        } else if (!scopedExists || !this.areReferenceWorldBookSelectionsEqual(scopedValue, normalized)) {
+            this.setScopedChatStateValue(SCOPED_REFERENCE_WORLD_BOOK_SETTINGS_CACHE_KEY, normalized);
         }
 
-        cache[key] = normalized;
+        if (!this.areReferenceWorldBookSelectionsEqual(metadataValue, normalized) || metadataValue === undefined) {
+            this.saveToChatMetadata(CHAT_META_REFERENCE_WORLD_BOOK_KEY, normalized);
+            shouldPersistMetadata = true;
+        }
+
+        if (shouldPersistMetadata) {
+            this.queueChatMetadataPersist();
+        }
     }
 
     removeCurrentScopedReferenceWorldBookSelection() {
-        const key = this.getCurrentWorldBookScopeCacheKey();
-        if (!key) return;
-
-        const cache = this.getScopedReferenceWorldBookSettingsCache();
-        if (Object.prototype.hasOwnProperty.call(cache, key)) {
-            delete cache[key];
-        }
+        this.saveCurrentScopedReferenceWorldBookSelection({
+            enabled: false,
+            bookName: '',
+            entryIds: [],
+        });
     }
 
     async applyChatScopedWorldBookSettings() {
@@ -2153,7 +2337,6 @@ export class MemoryUI {
             entryIds: [...snapshot.entryIds],
         };
         this.saveCurrentScopedReferenceWorldBookSelection(snapshot);
-        this.saveToChatMetadata(CHAT_META_REFERENCE_WORLD_BOOK_KEY, snapshot);
 
         if (this.saveSettingsDebounced) {
             this.saveSettingsDebounced();
@@ -2633,12 +2816,6 @@ export class MemoryUI {
         this.removeCurrentScopedSpecifiedWorldBookSelection();
         this.removeCurrentScopedSummaryHistory();
         this.clearLastSummarizedFloor();
-        this.removeFromChatMetadataMany([
-            CHAT_META_SPECIFIED_WORLD_BOOK_KEY,
-            CHAT_META_REFERENCE_WORLD_BOOK_KEY,
-            CHAT_META_SUMMARY_HISTORY_KEY,
-            CHAT_META_LAST_SUMMARIZED_FLOOR_KEY,
-        ]);
 
         if (this.settings?.selected_content) {
             this.settings.selected_content.worldInfo = {
@@ -2676,12 +2853,10 @@ export class MemoryUI {
             };
         }
 
-        this.removeFromChatMetadataMany([
-            CHAT_META_SPECIFIED_WORLD_BOOK_KEY,
-            CHAT_META_REFERENCE_WORLD_BOOK_KEY,
-            CHAT_META_SUMMARY_HISTORY_KEY,
-            CHAT_META_LAST_SUMMARIZED_FLOOR_KEY,
-        ]);
+        this.removeCurrentScopedReferenceWorldBookSelection();
+        this.removeCurrentScopedSpecifiedWorldBookSelection();
+        this.removeCurrentScopedSummaryHistory();
+        this.clearLastSummarizedFloor();
 
         await this.loadApiConfig();
         await this.applyChatScopedWorldBookSettings();

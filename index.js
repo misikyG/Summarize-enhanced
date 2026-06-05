@@ -39,11 +39,27 @@ import {
   sanitizeSummaryFormat,
 } from './src/core/memory/memoryDefaults.js';
 
+const CURRENT_EXTENSION_ID = resolveCurrentExtensionId();
 const SETTINGS_KEY = 'summarize_enhanced';
 const DEFAULT_CODE_BLOCK_EXCLUSION_REGEX = '```[\\s\\S]*?```';
 const MESSAGE_EXCLUSION_LIST_PREFIX_REGEX = /^(?:[-*+]\s+|\d+[.)]\s+)/;
 let hiddenMessageMutationObserver = null;
 let hiddenMessageEventListeners = [];
+
+function resolveCurrentExtensionId() {
+  try {
+    const pathSegments = new URL(import.meta.url).pathname.split('/').filter(Boolean);
+    const extensionFolderName = pathSegments[pathSegments.length - 2];
+    const extensionType = pathSegments[pathSegments.length - 3];
+
+    if (extensionType && extensionFolderName) {
+      return `${extensionType}/${decodeURIComponent(extensionFolderName)}`;
+    }
+  } catch {
+  }
+
+  return 'third-party/Summarize-enhanced';
+}
 
 const DEFAULT_SETTINGS = {
   master_enabled: true,
@@ -149,7 +165,7 @@ jQuery(async () => {
   try {
     persistSettings();
 
-    const template = await renderExtensionTemplateAsync('third-party/summarize-enhanced', 'settings-modular');
+    const template = await renderExtensionTemplateAsync(CURRENT_EXTENSION_ID, 'settings-modular');
     $('#extensions_settings2').append(template);
 
     $('#summarize_enhanced_master_enabled').prop('checked', settings.master_enabled);
