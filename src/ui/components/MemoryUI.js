@@ -18,6 +18,7 @@ import {
     normalizeSummaryHistoryDisplayOrder,
     normalizeSummaryLanguage,
     normalizeSummaryWordCount,
+    normalizeWorldBookInsertionDepth,
     normalizeWorldBookInsertionPosition,
     normalizeWorldBookInsertionRole,
     sanitizeSummaryFormat,
@@ -73,6 +74,7 @@ export class MemoryUI {
         this.lastOutputTokenCount = null;
         this.summaryHistoryTokenCountCache = new Map();
         this.metadataPersistPromise = Promise.resolve();
+        this.metadataPersistGeneration = 0;
     }
 
     async init() {
@@ -124,6 +126,10 @@ export class MemoryUI {
         memory.worldBookInsertionRole = normalizeWorldBookInsertionRole(
             memory.worldBookInsertionRole,
             defaultMemorySettings.worldBookInsertionRole,
+        );
+        memory.worldBookInsertionDepth = normalizeWorldBookInsertionDepth(
+            memory.worldBookInsertionDepth,
+            defaultMemorySettings.worldBookInsertionDepth,
         );
         memory.worldBookExcludeRecursion = !!memory.worldBookExcludeRecursion;
         memory.worldBookPreventRecursion = !!memory.worldBookPreventRecursion;
@@ -216,15 +222,16 @@ export class MemoryUI {
 
         const autoSummarizeHandler = () => this.checkAutoSummarize();
         const chatChangedHandler = () => {
+            this.invalidatePendingChatMetadataPersist();
             this.updateChatFloorCount();
             this.updateAutoSummarizeStatus();
             this.updateSummaryHistoryCounter();
-            this.checkAutoSummarize();
             this.applyChatScopedWorldBookSettings().catch(error => {
                 console.error('[MemoryUI] 套用聊天作用域世界書設定失敗:', error);
             });
         };
         const chatDeletedHandler = (chatId) => {
+            this.invalidatePendingChatMetadataPersist();
             this.handleChatDeleted(chatId);
         };
 
@@ -288,14 +295,63 @@ export class MemoryUI {
         return chat_metadata?.extensions?.summarize_enhanced?.[key];
     }
 
+    getActiveChatMetadataSnapshot() {
+        const context = this.getContext ? this.getContext() : getContext();
+        const descriptor = this.buildWorldBookScopeDescriptor(context);
+
+        return {
+            scopeKey: this.buildWorldBookScopeCacheKey(descriptor),
+            chatId: this.normalizeChatId(context?.chatId || context?.getCurrentChatId?.()),
+            chatLength: Array.isArray(context?.chat) ? context.chat.length : 0,
+        };
+    }
+
+    invalidatePendingChatMetadataPersist() {
+        this.metadataPersistGeneration += 1;
+    }
+
+    canPersistChatMetadata(snapshot = null) {
+        const current = this.getActiveChatMetadataSnapshot();
+        const target = snapshot || current;
+
+        if (!target?.scopeKey || !target?.chatId) {
+            return false;
+        }
+
+        if (!current.scopeKey || !current.chatId) {
+            return false;
+        }
+
+        if (current.scopeKey !== target.scopeKey || current.chatId !== target.chatId) {
+            return false;
+        }
+
+        return Number.isInteger(current.chatLength) && current.chatLength > 0;
+    }
+
     queueChatMetadataPersist() {
         if (typeof saveMetadata !== 'function') {
+            return;
+        }
+
+        const snapshot = this.getActiveChatMetadataSnapshot();
+        const generation = this.metadataPersistGeneration;
+
+        if (!snapshot.scopeKey || !snapshot.chatId) {
             return;
         }
 
         this.metadataPersistPromise = this.metadataPersistPromise
             .catch(() => {})
             .then(async () => {
+                if (generation !== this.metadataPersistGeneration) {
+                    return;
+                }
+
+                if (!this.canPersistChatMetadata(snapshot)) {
+                    return;
+                }
+
                 try {
                     await saveMetadata();
                 } catch (error) {
@@ -333,13 +389,7 @@ export class MemoryUI {
             return null;
         }
 
-        if (Number.isInteger(scopedValue)) {
-            this.saveToChatMetadata(CHAT_META_LAST_SUMMARIZED_FLOOR_KEY, scopedValue);
-            this.queueChatMetadataPersist();
-            return scopedValue;
-        }
-
-        return null;
+        return Number.isInteger(scopedValue) ? scopedValue : null;
     }
 
     setLastSummarizedFloor(value) {
@@ -515,10 +565,6 @@ export class MemoryUI {
         const metadataExists = metadataValue !== undefined;
 
         if (!metadataExists) {
-            if (Array.isArray(scopedValue) && scopedHistory.length > 0) {
-                this.saveToChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY, scopedHistory);
-                this.queueChatMetadataPersist();
-            }
             return scopedHistory;
         }
 
@@ -538,11 +584,6 @@ export class MemoryUI {
 
         if (!scopedExists || !this.areSummaryHistoryListsEqual(scopedHistory, resolvedHistory)) {
             this.setScopedChatStateValue(SCOPED_SUMMARY_HISTORY_CACHE_KEY, resolvedHistory);
-        }
-
-        if (!this.areSummaryHistoryListsEqual(metadataHistory, resolvedHistory)) {
-            this.saveToChatMetadata(CHAT_META_SUMMARY_HISTORY_KEY, resolvedHistory);
-            this.queueChatMetadataPersist();
         }
 
         return resolvedHistory;
@@ -1337,11 +1378,6 @@ export class MemoryUI {
             return metadataValue;
         }
 
-        if (scopedValue) {
-            this.saveToChatMetadata(CHAT_META_SPECIFIED_WORLD_BOOK_KEY, scopedValue);
-            this.queueChatMetadataPersist();
-        }
-
         return scopedValue;
     }
 
@@ -1484,8 +1520,6 @@ export class MemoryUI {
         }
 
         if (scopedExists) {
-            this.saveToChatMetadata(CHAT_META_REFERENCE_WORLD_BOOK_KEY, scopedValue);
-            this.queueChatMetadataPersist();
             return scopedValue;
         }
 
@@ -1802,8 +1836,13 @@ export class MemoryUI {
         $('#memory_view_summary_history').off('click').on('click', () => this.showSummaryHistoryPopup());
 
         // 保存設定
-        $('#memory_summary_format, #memory_summary_word_count, #memory_summary_language, #memory_include_past_summaries, #memory_past_summaries_limit, #memory_hide_floors_after_summary, #memory_pause_chat_before_summary_complete, #memory_worldbook_entry_state, #memory_worldbook_insertion_position, #memory_worldbook_exclude_recursion, #memory_worldbook_prevent_recursion')
+        $('#memory_summary_format, #memory_summary_word_count, #memory_summary_language, #memory_include_past_summaries, #memory_past_summaries_limit, #memory_hide_floors_after_summary, #memory_pause_chat_before_summary_complete, #memory_worldbook_entry_state, #memory_worldbook_insertion_depth, #memory_worldbook_exclude_recursion, #memory_worldbook_prevent_recursion')
             .off('change input').on('change input', () => this.saveApiConfig());
+
+        $('#memory_worldbook_insertion_position').off('change').on('change', () => {
+            this.updateWorldBookInsertionDepthVisibility();
+            this.saveApiConfig();
+        });
 
         $('#memory_worldbook_link_to_chat, #memory_worldbook_create_primary_keyword, #memory_worldbook_primary_keyword')
             .off('change input').on('change input', () => {
@@ -1868,7 +1907,7 @@ export class MemoryUI {
                 if (!Number.isInteger(lastSummarized)) {
                     const context = this.getContext ? this.getContext() : getContext();
                     const currentFloor = context?.chat?.length - 1 || 0;
-                    this.setLastSummarizedFloor(currentFloor);
+                    this.setScopedChatStateValue(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY, currentFloor);
                 }
                 this.updateAutoSummarizeStatus();
             }
@@ -2180,6 +2219,10 @@ export class MemoryUI {
             worldBookEntryState: $('#memory_worldbook_entry_state').val() || 'always',
             worldBookInsertionPosition: worldBookInsertionSelection.position,
             worldBookInsertionRole: worldBookInsertionSelection.role,
+            worldBookInsertionDepth: normalizeWorldBookInsertionDepth(
+                $('#memory_worldbook_insertion_depth').val(),
+                defaultMemorySettings.worldBookInsertionDepth,
+            ),
             worldBookExcludeRecursion: $('#memory_worldbook_exclude_recursion').prop('checked'),
             worldBookPreventRecursion: $('#memory_worldbook_prevent_recursion').prop('checked'),
             scopedWorldBookSettingsByChat: this.getScopedWorldBookSettingsCache(),
@@ -2253,6 +2296,10 @@ export class MemoryUI {
         $('#memory_worldbook_entry_state').val(config.worldBookEntryState || 'always');
         $('#memory_worldbook_exclude_recursion').prop('checked', !!config.worldBookExcludeRecursion);
         $('#memory_worldbook_prevent_recursion').prop('checked', !!config.worldBookPreventRecursion);
+        $('#memory_worldbook_insertion_depth').val(normalizeWorldBookInsertionDepth(
+            config.worldBookInsertionDepth,
+            defaultMemorySettings.worldBookInsertionDepth,
+        ));
         const insertionSelectionValue = this.buildWorldBookInsertionSelection(
             config.worldBookInsertionPosition,
             config.worldBookInsertionRole,
@@ -2264,6 +2311,7 @@ export class MemoryUI {
                 defaultMemorySettings.worldBookInsertionRole,
             ));
         }
+        this.updateWorldBookInsertionDepthVisibility();
 
         // 自動總結設定
         if (config.autoSummarize) {
@@ -2928,6 +2976,12 @@ export class MemoryUI {
         };
     }
 
+    updateWorldBookInsertionDepthVisibility() {
+        const isAtDepth = this.resolveWorldBookInsertionSelection().position === 4;
+        $('#memory_worldbook_insertion_depth_settings').css('display', isAtDepth ? 'flex' : 'none');
+        $('#memory_worldbook_insertion_depth').prop('disabled', !isAtDepth);
+    }
+
     getWorldBookEntryConfig() {
         const insertionSelection = this.resolveWorldBookInsertionSelection();
         // 自動創建模式（未指定世界書）時預設連結至聊天；指定世界書時絕對不連結
@@ -2941,6 +2995,10 @@ export class MemoryUI {
             entryState: $('#memory_worldbook_entry_state').val() || 'always',
             insertionPosition: insertionSelection.position,
             insertionRole: insertionSelection.role,
+            insertionDepth: normalizeWorldBookInsertionDepth(
+                $('#memory_worldbook_insertion_depth').val(),
+                defaultMemorySettings.worldBookInsertionDepth,
+            ),
             excludeRecursion: $('#memory_worldbook_exclude_recursion').prop('checked'),
             preventRecursion: $('#memory_worldbook_prevent_recursion').prop('checked'),
         };
@@ -3046,7 +3104,7 @@ export class MemoryUI {
                 const context = this.getContext ? this.getContext() : window.getContext?.();
                 const currentFloor = context?.chat?.length - 1 || 0;
                 if (globalValue <= currentFloor) {
-                    this.setLastSummarizedFloor(globalValue);
+                    this.setScopedChatStateValue(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY, globalValue);
                 }
             }
         } catch (error) { /* silent */ }
@@ -3117,7 +3175,6 @@ export class MemoryUI {
         const currentFloor = context.chat.length - 1;
         const lastSummarized = this.getLastSummarizedFloor();
         if (!Number.isInteger(lastSummarized) && this.settings?.memory?.autoSummarize?.enabled) {
-            this.setLastSummarizedFloor(currentFloor);
             $('#memory_next_auto_summarize_floor').text(`#${currentFloor + interval}`);
             $('#memory_auto_summarize_retain_hint').text('');
             return;
@@ -3216,7 +3273,7 @@ export class MemoryUI {
             let lastSummarized = this.getLastSummarizedFloor();
 
             if (!Number.isInteger(lastSummarized)) {
-                this.setLastSummarizedFloor(currentFloor);
+                this.setScopedChatStateValue(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY, currentFloor);
                 return;
             }
 
@@ -3227,14 +3284,14 @@ export class MemoryUI {
             if (!latestMessage || latestMessage.is_user) return;
 
             this.isAutoSummarizing = true;
-            await this.performAutoSummarize(currentFloor, summarizeCount);
+            await this.performAutoSummarize(nextTriggerFloor, summarizeCount);
         } catch (error) {
             console.error('[MemoryUI] 自動總結檢查失敗:', error);
             this.isAutoSummarizing = false;
         }
     }
 
-    async performAutoSummarize(currentFloor, summarizeCount) {
+    async performAutoSummarize(triggerFloor, summarizeCount) {
         try {
             const settings = extension_settings.summarize_enhanced;
             const context = getContext();
@@ -3243,7 +3300,7 @@ export class MemoryUI {
             this.toastr?.info('開始自動總結...');
 
             const { retainFloors } = this.getAutoSummarizeConfig();
-            const autoRange = this.calculateAutoSummaryRange(currentFloor, summarizeCount, retainFloors);
+            const autoRange = this.calculateAutoSummaryRange(triggerFloor, summarizeCount, retainFloors);
             if (!autoRange) {
                 this.toastr?.info(`保留 ${retainFloors} 層，目前可總結範圍不足，跳過本次自動總結`);
                 return;
@@ -3296,9 +3353,7 @@ export class MemoryUI {
                     await this.createWorldBook(response, floorRange);
                 }
 
-                // 新邏輯：lastSummarizedFloor 記錄觸發基準點（currentFloor），
-                // 下次觸發條件為 currentFloor >= lastSummarized + interval
-                this.setLastSummarizedFloor(currentFloor);
+                this.setLastSummarizedFloor(triggerFloor);
                 this.toastr?.success(tSummary('autoSummaryDone', { start: startIndex, end: endIndex }));
                 this.updateAutoSummarizeStatus();
                 await this.hideFloorsIfEnabled(startIndex, endIndex);
@@ -3341,6 +3396,7 @@ export class MemoryUI {
     }
 
     destroy() {
+        this.invalidatePendingChatMetadataPersist();
         this.summaryPauseLockDepth = 0;
         this.setChatInputPaused(false);
 
@@ -3371,6 +3427,7 @@ export class MemoryUI {
         $('#memory_worldbook_primary_keyword').off('change input');
         $('#memory_worldbook_entry_state').off('change');
         $('#memory_worldbook_insertion_position').off('change');
+        $('#memory_worldbook_insertion_depth').off('change input');
         if (this.eventBus) {
             this.eventBus.off('memory:message-start');
             this.eventBus.off('memory:message-complete');

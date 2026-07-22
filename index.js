@@ -34,6 +34,7 @@ import {
   normalizeSummaryLanguage,
   normalizeSummaryHistoryDisplayOrder,
   normalizeSummaryWordCount,
+  normalizeWorldBookInsertionDepth,
   normalizeWorldBookInsertionPosition,
   normalizeWorldBookInsertionRole,
   sanitizeSummaryFormat,
@@ -147,6 +148,10 @@ function normalizeSettings(savedSettings = {}) {
   normalized.memory.worldBookInsertionRole = normalizeWorldBookInsertionRole(
     normalized.memory.worldBookInsertionRole,
     0,
+  );
+  normalized.memory.worldBookInsertionDepth = normalizeWorldBookInsertionDepth(
+    normalized.memory.worldBookInsertionDepth,
+    4,
   );
   normalized.memory.worldBookExcludeRecursion = !!normalized.memory.worldBookExcludeRecursion;
   normalized.memory.worldBookPreventRecursion = !!normalized.memory.worldBookPreventRecursion;

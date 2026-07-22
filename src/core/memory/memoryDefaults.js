@@ -4,6 +4,8 @@ const DEFAULT_PAST_SUMMARIES_LIMIT = 3;
 const DEFAULT_SUMMARY_HISTORY_DISPLAY_ORDER = 'floor_asc';
 const DEFAULT_WORLDBOOK_INSERTION_POSITION = 1;
 const DEFAULT_WORLDBOOK_INSERTION_ROLE = 0;
+const DEFAULT_WORLDBOOK_INSERTION_DEPTH = 4;
+const MAX_WORLDBOOK_INSERTION_DEPTH = 1000;
 
 const SUPPORTED_SUMMARY_LANGUAGES = new Set([
     'Traditional Chinese',
@@ -69,6 +71,7 @@ const DEFAULT_MEMORY_SETTINGS = {
     worldBookEntryState: 'always',
     worldBookInsertionPosition: DEFAULT_WORLDBOOK_INSERTION_POSITION,
     worldBookInsertionRole: DEFAULT_WORLDBOOK_INSERTION_ROLE,
+    worldBookInsertionDepth: DEFAULT_WORLDBOOK_INSERTION_DEPTH,
     worldBookExcludeRecursion: false,
     worldBookPreventRecursion: false,
     scopedWorldBookSettingsByChat: {},
@@ -249,6 +252,20 @@ export function normalizeWorldBookInsertionRole(value, fallback = DEFAULT_WORLDB
     return validRoles.has(parsed)
         ? parsed
         : resolvedFallback;
+}
+
+export function normalizeWorldBookInsertionDepth(value, fallback = DEFAULT_WORLDBOOK_INSERTION_DEPTH) {
+    const parsedFallback = Number.parseInt(fallback, 10);
+    const resolvedFallback = Number.isFinite(parsedFallback)
+        ? Math.min(Math.max(parsedFallback, 0), MAX_WORLDBOOK_INSERTION_DEPTH)
+        : DEFAULT_WORLDBOOK_INSERTION_DEPTH;
+
+    const parsed = Number.parseInt(value, 10);
+    if (!Number.isFinite(parsed)) {
+        return resolvedFallback;
+    }
+
+    return Math.min(Math.max(parsed, 0), MAX_WORLDBOOK_INSERTION_DEPTH);
 }
 
 export function sanitizeSummaryFormat(format, fallback = DEFAULT_SUMMARY_FORMAT) {

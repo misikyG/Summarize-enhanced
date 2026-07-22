@@ -22,6 +22,7 @@ const EXTENSION_PROMPT_ROLE = {
     ASSISTANT: 2,
 };
 const DEFAULT_WORLD_INFO_DEPTH = 4;
+const MAX_WORLD_INFO_DEPTH = 1000;
 
 const MODEL_KEY_BY_SOURCE = {
     openai: 'openai_model',
@@ -94,6 +95,51 @@ export class MemoryService {
         this.eventBus = dependencies.eventBus;
         this.getRequestHeaders = dependencies.getRequestHeaders;
         this.dependencies = dependencies;
+    }
+
+    normalizeChatId(chatId) {
+        return String(chatId || '').trim().replace(/\.jsonl$/i, '');
+    }
+
+    getCurrentChatPersistBinding(context = null) {
+        const runtimeContext = context || (this.getContext ? this.getContext() : window.getContext?.());
+        const chatId = this.normalizeChatId(runtimeContext?.chatId || runtimeContext?.getCurrentChatId?.());
+        const chat = Array.isArray(runtimeContext?.chat) ? runtimeContext.chat : null;
+        const groupId = String(runtimeContext?.groupId || '').trim();
+
+        if (groupId) {
+            return {
+                scopeKey: chatId ? `group:${encodeURIComponent(groupId)}:${encodeURIComponent(chatId)}` : '',
+                messageCount: chat?.length ?? 0,
+            };
+        }
+
+        const characterId = Number(runtimeContext?.characterId);
+        const characters = Array.isArray(runtimeContext?.characters) ? runtimeContext.characters : [];
+        const avatar = String(characters?.[characterId]?.avatar || '').trim();
+        const ownerId = avatar || `chid-${Number.isInteger(characterId) ? characterId : 'unknown'}`;
+
+        return {
+            scopeKey: chatId ? `char:${encodeURIComponent(ownerId)}:${encodeURIComponent(chatId)}` : '',
+            messageCount: chat?.length ?? 0,
+        };
+    }
+
+    canPersistChatMetadata(binding = null, context = null) {
+        const expected = binding && typeof binding === 'object'
+            ? binding
+            : this.getCurrentChatPersistBinding(context);
+        const current = this.getCurrentChatPersistBinding(context);
+
+        if (!expected?.scopeKey || !current.scopeKey) {
+            return false;
+        }
+
+        if (expected.scopeKey !== current.scopeKey) {
+            return false;
+        }
+
+        return current.messageCount > 0;
     }
 
     /**
@@ -665,6 +711,7 @@ export class MemoryService {
     async createWorldBook(summaryText = '', floorRange = null, specifiedWorldBookName = null, entryOptions = {}) {
         try {
             const context = this.getContext ? this.getContext() : window.getContext?.();
+            const metadataPersistBinding = this.getCurrentChatPersistBinding(context);
 
             const worldBookName = this.resolveWorldBookName(context, specifiedWorldBookName);
             let worldBookData = await this.getWorldBookData(worldBookName);
@@ -683,7 +730,7 @@ export class MemoryService {
 
             const shouldLinkToChat = !!options.linkToChat;
 
-            if (shouldLinkToChat && chat_metadata) {
+            if (shouldLinkToChat && chat_metadata && this.canPersistChatMetadata(metadataPersistBinding, context)) {
                 chat_metadata['world_info'] = worldBookName;
                 if (saveMetadata) {
                     await saveMetadata();
@@ -788,6 +835,7 @@ export class MemoryService {
         const options = this.normalizeWorldBookEntryOptions(entryOptions);
         const state = this.resolveWorldBookEntryState(options.entryState);
         const insertion = this.resolveWorldBookInsertionConfig(options.insertionPosition, options.insertionRole);
+        const insertionDepth = this.resolveWorldBookInsertionDepth(options.insertionDepth);
         const primaryKeywords = this.resolvePrimaryKeywords(options.primaryKeyword, entryName);
 
         newEntry.comment = entryName;
@@ -802,8 +850,8 @@ export class MemoryService {
         newEntry.role = insertion.position === WORLD_INFO_POSITION.atDepth ? insertion.role : null;
         newEntry.excludeRecursion = !!options.excludeRecursion;
         newEntry.preventRecursion = !!options.preventRecursion;
-        if (insertion.position === WORLD_INFO_POSITION.atDepth && !Number.isInteger(newEntry.depth)) {
-            newEntry.depth = DEFAULT_WORLD_INFO_DEPTH;
+        if (insertion.position === WORLD_INFO_POSITION.atDepth) {
+            newEntry.depth = insertionDepth;
         }
         if (newEntry.extensions && typeof newEntry.extensions === 'object' && !Array.isArray(newEntry.extensions)) {
             newEntry.extensions.position = insertion.position;
@@ -823,6 +871,7 @@ export class MemoryService {
             linkToChat: !!options?.linkToChat,
             insertionPosition: Number.parseInt(options?.insertionPosition, 10),
             insertionRole: Number.parseInt(options?.insertionRole, 10),
+            insertionDepth: Number.parseInt(options?.insertionDepth, 10),
             excludeRecursion: !!options?.excludeRecursion,
             preventRecursion: !!options?.preventRecursion,
         };
@@ -852,6 +901,15 @@ export class MemoryService {
             position: resolvedPosition,
             role: resolvedRole,
         };
+    }
+
+    resolveWorldBookInsertionDepth(depth) {
+        const parsedDepth = Number.parseInt(depth, 10);
+        if (!Number.isFinite(parsedDepth)) {
+            return DEFAULT_WORLD_INFO_DEPTH;
+        }
+
+        return Math.min(Math.max(parsedDepth, 0), MAX_WORLD_INFO_DEPTH);
     }
 
     resolvePrimaryKeywords(customKeyword, fallbackKeyword) {

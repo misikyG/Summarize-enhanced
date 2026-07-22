@@ -164,7 +164,7 @@
             title="隱藏指定樓層範圍"
       >
       <i class="fa-solid fa-eye-slash"></i>
-      <span>隱藏範圍</span>
+      <span>隱藏訊息</span>
     </button>
     <button id="summarize_enhanced_manage_show_range"
             type="button"
@@ -172,7 +172,7 @@
             title="顯示指定樓層範圍"
       >
       <i class="fa-solid fa-eye"></i>
-      <span>顯示範圍</span>
+      <span>取消隱藏</span>
     </button>
     <small id="summarize_enhanced_hidden_message_count" style="color: var(--SmartThemeEmColor);">隱藏訊息: 0</small>
   </div>
@@ -423,6 +423,19 @@
                         <option value="4:1">@ D 👤</option>
                         <option value="4:2">@ D 🤖</option>
                       </select>
+                    </div>
+                    <div id="memory_worldbook_insertion_depth_settings" style="display: none; align-items: center; gap: 6px;">
+                      <label for="memory_worldbook_insertion_depth" style="margin: 0; white-space: nowrap;">
+                        <small>插入深度</small>
+                      </label>
+                      <input id="memory_worldbook_insertion_depth"
+                             type="number"
+                             class="text_pole"
+                             min="0"
+                             max="1000"
+                             step="1"
+                             value="4"
+                             style="width: 5em;" />
                     </div>
                   </div>
 
