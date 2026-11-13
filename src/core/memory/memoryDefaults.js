@@ -1,7 +1,8 @@
+import { createDefaultIndependentMemorySettings, normalizeIndependentMemorySettings } from './independentMemoryDefaults.js';
+
 const DEFAULT_SUMMARY_WORD_COUNT = '50-100';
 const DEFAULT_SUMMARY_LANGUAGE = 'Traditional Chinese';
 const DEFAULT_PAST_SUMMARIES_LIMIT = 3;
-const DEFAULT_SUMMARY_HISTORY_DISPLAY_ORDER = 'floor_asc';
 const DEFAULT_WORLDBOOK_INSERTION_POSITION = 1;
 const DEFAULT_WORLDBOOK_INSERTION_ROLE = 0;
 const DEFAULT_WORLDBOOK_INSERTION_DEPTH = 4;
@@ -59,7 +60,6 @@ const DEFAULT_MEMORY_SETTINGS = {
     summaryLanguage: DEFAULT_SUMMARY_LANGUAGE,
     includePastSummaries: true,
     pastSummariesLimit: DEFAULT_PAST_SUMMARIES_LIMIT,
-    summaryHistoryDisplayOrder: DEFAULT_SUMMARY_HISTORY_DISPLAY_ORDER,
     summaryFormat: DEFAULT_SUMMARY_FORMAT,
     autoCreateWorldBook: false,
     worldBookLinkToChat: false,
@@ -88,6 +88,7 @@ const DEFAULT_MEMORY_SETTINGS = {
     },
     hideFloorsAfterSummary: false,
     pauseChatBeforeSummaryComplete: false,
+    independentMemory: createDefaultIndependentMemorySettings(),
 };
 
 export function cloneValue(value) {
@@ -121,6 +122,11 @@ export function mergeDeep(target, source) {
 
 export function createDefaultMemorySettings() {
     return cloneValue(DEFAULT_MEMORY_SETTINGS);
+}
+
+export function normalizeMemoryIndependentMemorySettings(memorySettings = {}) {
+    memorySettings.independentMemory = normalizeIndependentMemorySettings(memorySettings.independentMemory || {});
+    return memorySettings;
 }
 
 export function mapLegacyDetailLevelToWordCount(detailLevel) {
@@ -193,31 +199,6 @@ export function normalizePastSummariesLimit(value, fallback = DEFAULT_PAST_SUMMA
     return Math.min(100, parsed);
 }
 
-export function normalizeSummaryHistoryDisplayOrder(
-    value,
-    fallback = DEFAULT_SUMMARY_HISTORY_DISPLAY_ORDER,
-) {
-    const normalizeValue = (input) => {
-        const raw = String(input || '').trim().toLowerCase();
-        if (!raw) {
-            return '';
-        }
-
-        if (raw === 'floor_desc' || raw === 'desc' || raw === 'high_to_low') {
-            return 'floor_desc';
-        }
-
-        if (raw === 'floor_asc' || raw === 'asc' || raw === 'low_to_high') {
-            return 'floor_asc';
-        }
-
-        return '';
-    };
-
-    const resolvedFallback = normalizeValue(fallback) || DEFAULT_SUMMARY_HISTORY_DISPLAY_ORDER;
-    return normalizeValue(value) || resolvedFallback;
-}
-
 export function normalizeWorldBookInsertionPosition(value, fallback = DEFAULT_WORLDBOOK_INSERTION_POSITION) {
     const validPositions = new Set([0, 1, 2, 3, 4, 5, 6]);
 
@@ -279,7 +260,6 @@ export function sanitizeSummaryFormat(format, fallback = DEFAULT_SUMMARY_FORMAT)
 export {
     DEFAULT_MEMORY_SETTINGS,
     DEFAULT_PAST_SUMMARIES_LIMIT,
-    DEFAULT_SUMMARY_HISTORY_DISPLAY_ORDER,
     DEFAULT_SUMMARY_LANGUAGE,
     DEFAULT_SUMMARY_FORMAT,
     DEFAULT_SUMMARY_WORD_COUNT,

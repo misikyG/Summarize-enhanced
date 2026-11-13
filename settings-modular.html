@@ -1,53 +1,60 @@
 <!-- Summary Helper - Settings Template -->
 <div id="summarize_enhanced_container" class="inline-drawer">
   <div class="inline-drawer-toggle inline-drawer-header">
-    <b>總結助手</b>
+    <b data-i18n-text="drawerTitle">總結助手</b>
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-up up"></div>
   </div>
   <div class="inline-drawer-content" style="display: none;">
 
     <!-- Master Switch -->
     <div id="summarize_enhanced_master_switch" style="margin-left: 1rem;">
-      <label class="checkbox_label summarize-checkbox-primary" for="summarize_enhanced_master_enabled" title="啟用/停用總結助手">
+      <label class="checkbox_label summarize-checkbox-primary" for="summarize_enhanced_master_enabled"
+        data-i18n-title="masterEnabledTitle" title="啟用/停用總結助手">
         <input id="summarize_enhanced_master_enabled" type="checkbox" />
-        <span>啟用總結助手</span>
+        <span data-i18n-text="masterEnabledLabel">啟用總結助手</span>
       </label>
     </div>
 
     <!-- Summary API Configuration (Independent Section) -->
     <div id="summarize_enhanced_summary_api" class="summarize-enhanced-section">
       <details>
-        <summary><strong>API 配置</strong></summary>
+        <summary><strong data-i18n-text="apiConfigTitle">API 配置</strong></summary>
         <div style="padding: 10px;">
           <div class="memory-api-section">
             <label for="memory_api_source">
-              <small>API 連線檔:</small>
+              <small data-i18n-text="apiSourceLabel">API 連線檔:</small>
             </label>
             <div class="summarize-enhanced-row">
               <select id="memory_api_source" class="text_pole summarize-enhanced-grow">
-                <option value="st_current" selected>SillyTavern 當前連線（跟隨聊天）</option>
+                <option value="st_current" selected data-i18n-text="apiSourceCurrentOption">SillyTavern 當前連線（跟隨聊天）
+                </option>
               </select>
-              <button id="memory_st_connection_refresh_profiles"
-                      type="button"
-                      class="menu_button menu_button_icon summarize-button-compact-sm"
-                      title="刷新 API 連線檔列表"
-                      >
+              <button id="memory_st_connection_refresh_profiles" type="button"
+                class="menu_button menu_button_icon summarize-button-compact-sm" data-i18n-title="refreshProfilesTitle"
+                title="刷新 API 連線檔列表">
                 <i class="fa-solid fa-sync"></i>
               </button>
             </div>
-            <small id="memory_api_source_hint" style="display: block; margin-top: 6px; color: var(--SmartThemeEmColor);">
+            <small id="memory_api_source_hint" style="display: block; margin-top: 6px; color: var(--SmartThemeEmColor);"
+              data-i18n-text="loadedApiProfilesCountText" data-i18n-params="{&quot;count&quot;:0}">
               已載入 0 個 API 連線檔
             </small>
-            <div id="memory_api_runtime_hint" class="memory-api-runtime-hint" style="margin-top: 8px; padding: 8px; border: 1px dashed var(--SmartThemeBorderColor); border-radius: 6px; background: var(--black5a);">
-              <small style="display: block; color: var(--SmartThemeEmColor);">目前模型/API: -</small>
-              <small style="display: block; color: var(--SmartThemeEmColor);">目前上下文長度限制: -</small>
-              <small style="display: block; color: var(--SmartThemeEmColor);">目前最大回應長度: -</small>
-              <small style="display: block; color: var(--SmartThemeEmColor);">目前溫度/Top-K/Top-P/Top-A/Min-P/懲罰: -</small>
+            <div id="memory_api_runtime_hint" class="memory-api-runtime-hint"
+              style="margin-top: 8px; padding: 8px; border: 1px dashed var(--SmartThemeBorderColor); border-radius: 6px; background: var(--black5a);">
+              <small style="display: block; color: var(--SmartThemeEmColor);" data-i18n-text="runtimeHintModel"
+                data-i18n-params="{&quot;value&quot;:&quot;-&quot;}">目前模型/API: -</small>
+              <small style="display: block; color: var(--SmartThemeEmColor);" data-i18n-text="runtimeHintContextLength"
+                data-i18n-params="{&quot;value&quot;:&quot;-&quot;}">目前上下文長度限制: -</small>
+              <small style="display: block; color: var(--SmartThemeEmColor);" data-i18n-text="runtimeHintMaxResponse"
+                data-i18n-params="{&quot;value&quot;:&quot;-&quot;}">目前最大回應長度: -</small>
+              <small style="display: block; color: var(--SmartThemeEmColor);" data-i18n-text="runtimeHintSamplers"
+                data-i18n-params="{&quot;value&quot;:&quot;-&quot;}">目前溫度/Top-K/Top-P/Top-A/Min-P/懲罰: -</small>
             </div>
             <div style="margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--SmartThemeBorderColor);">
-              <label class="checkbox_label summarize-checkbox-primary" for="memory_pause_chat_before_summary_complete" title="勾選後會在摘要完成前暫停聊天輸入">
+              <label class="checkbox_label summarize-checkbox-primary" for="memory_pause_chat_before_summary_complete"
+                data-i18n-title="pauseChatTitle" title="勾選後會在摘要完成前暫停聊天輸入">
                 <input id="memory_pause_chat_before_summary_complete" type="checkbox" />
-                <span class="summarize-label-size-14">完成摘要前暫停聊天</span>
+                <span class="summarize-label-size-14" data-i18n-text="pauseChatLabel">完成摘要前暫停聊天</span>
               </label>
             </div>
           </div>
@@ -57,41 +64,34 @@
 
     <!-- Summary Content -->
     <div id="summarize_enhanced_summary_content" class="summarize-enhanced-section">
-      <div class="summarize-enhanced-section-title"><strong>總結內容</strong></div>
+      <div class="summarize-enhanced-section-title"><strong data-i18n-text="summaryContentTitle">總結內容</strong></div>
       <div style="padding: 10px;">
         <div class="memory-output-section">
-          <label for="memory_output" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-            <small>總結內容:</small>
+          <label for="memory_output"
+            style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+            <small data-i18n-text="summaryOutputLabel">總結內容:</small>
             <small id="memory_output_token_count" style="color: var(--SmartThemeEmColor);">符元:-</small>
           </label>
-          <textarea id="memory_output"
-                   class="text_pole"
-                   rows="6"
-                   readonly
-                   placeholder="AI輸出總結內容將顯示在這裡..."
-                   style="width: 100%; resize: vertical; background-color: var(--black30a);"></textarea>
+          <textarea id="memory_output" class="text_pole" rows="6" readonly
+            data-i18n-placeholder="summaryOutputPlaceholder" placeholder="AI輸出總結內容將顯示在這裡..."
+            style="width: 100%; resize: vertical; background-color: var(--black30a);"></textarea>
         </div>
         <div style="margin-top: 12px; display: flex; align-items: center; gap: 8px;">
-        <button id="memory_summarize_btn"
-                class="menu_button menu_button_icon"
-                title="根據內容選擇的設定進行總結"
-                style="flex: 1;">
+          <button id="memory_summarize_btn" class="menu_button menu_button_icon" data-i18n-title="startSummarizeTitle"
+            title="根據內容選擇的設定進行總結" style="flex: 1;">
             <i class="fa-solid fa-wand-magic-sparkles"></i>
-            <span>開始總結</span>
-        </button>
-        <button id="memory_output_copy"
-                type="button"
-                class="menu_button menu_button_icon summarize-button-compact"
-                title="一鍵複製">
+            <span data-i18n-text="startSummarizeLabel">開始總結</span>
+          </button>
+          <button id="memory_output_copy" type="button" class="menu_button menu_button_icon summarize-button-compact"
+            data-i18n-title="copyOutputTitle" title="一鍵複製">
             <i class="fa-solid fa-copy"></i>
-        </button>
+          </button>
 
         </div>
 
-        <div id="memory_loading"
-             style="display: none; text-align: center; margin-top: 8px; font-size: 0.8em;">
+        <div id="memory_loading" style="display: none; text-align: center; margin-top: 8px; font-size: 0.8em;">
           <i class="fa-solid fa-spinner fa-spin"></i>
-          <span style="margin-left: 5px;">正在處理...</span>
+          <span style="margin-left: 5px;" data-i18n-text="processingLabel">正在處理...</span>
         </div>
       </div>
     </div>
@@ -99,169 +99,167 @@
     <!-- Content Selection -->
     <div id="summarize_enhanced_content_settings" class="summarize-enhanced-section">
       <details open>
-        <summary><strong>內容選擇</strong></summary>
+        <summary><strong data-i18n-text="contentSelectionTitle">內容選擇</strong></summary>
         <div style="padding: 10px;">
 
-        <!-- Chat Messages -->
-        <div class="content-type-section">
-  <label class="checkbox_label summarize-checkbox-primary" for="summarize_enhanced_chat_enabled">
-    <input id="summarize_enhanced_chat_enabled" type="checkbox" />
-    <span class="summarize-label-size-14">聊天訊息</span>
-  </label>
-
-  <div id="summarize_enhanced_chat_settings" class="content-settings" style="display: none;">
-    <div class="flex-container">
-      <div class="flex1">
-        <label for="summarize_enhanced_chat_start">
-          <small>從訊息 # (0 表示第一則)</small>
-        </label>
-        <input id="summarize_enhanced_chat_start" type="number" class="text_pole" min="0" value="0" />
-      </div>
-      <div class="flex1">
-        <label for="summarize_enhanced_chat_end">
-          <small>到訊息 # (-1 表示最後)</small>
-        </label>
-        <input id="summarize_enhanced_chat_end" type="number" class="text_pole" value="-1" />
-      </div>
-    </div>
-
-    <div class="flex-container flexFlowColumn summarize-enhanced-message-type-group" style="margin-top: 0.5rem;">
-      <label>
-        <small>訊息類型</small>
-      </label>
-      <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify">
-        <input id="summarize_enhanced_chat_user" type="checkbox" checked />
-        <span class="summarize-label-size-13">使用者訊息</span>
-      </label>
-      <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify">
-        <input id="summarize_enhanced_chat_assistant" type="checkbox" checked />
-        <span class="summarize-label-size-13">AI訊息</span>
-      </label>
-      <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify" for="summarize_enhanced_chat_include_hidden">
-        <input id="summarize_enhanced_chat_include_hidden" type="checkbox" />
-        <span class="summarize-label-size-13">包含隱藏訊息</span>
-      </label>
-    </div>
-
-  </div>
-</div>
-
-<!-- Message Management -->
-<div class="content-type-section summarize-enhanced-message-manage" style="margin-top: 5px; border-top: none; padding-top: 4px;">
-  <small class="summarize-enhanced-subsection-title">訊息管理</small>
-  <div class="summarize-enhanced-inline-center summarize-enhanced-inline-start summarize-enhanced-hidden-tools">
-    <button id="summarize_enhanced_manage_view_range"
-            type="button"
-            class="menu_button menu_button_icon summarize-button-compact"
-            title="查看指定樓層範圍內的訊息"
-      >
-      <i class="fa-solid fa-layer-group"></i>
-      <span>查看範圍</span>
-    </button>
-    <button id="summarize_enhanced_manage_hide_range"
-            type="button"
-            class="menu_button menu_button_icon summarize-button-compact"
-            title="隱藏指定樓層範圍"
-      >
-      <i class="fa-solid fa-eye-slash"></i>
-      <span>隱藏訊息</span>
-    </button>
-    <button id="summarize_enhanced_manage_show_range"
-            type="button"
-            class="menu_button menu_button_icon summarize-button-compact"
-            title="顯示指定樓層範圍"
-      >
-      <i class="fa-solid fa-eye"></i>
-      <span>取消隱藏</span>
-    </button>
-    <small id="summarize_enhanced_hidden_message_count" style="color: var(--SmartThemeEmColor);">隱藏訊息: 0</small>
-  </div>
-</div>
-
-<!-- Message Exclusion -->
-<div class="content-type-section summarize-enhanced-message-exclusion" style="margin-top: 5px; border-top: none; padding-top: 4px;">
-  <small class="summarize-enhanced-subsection-title">訊息排除</small>
-  <div class="summarize-enhanced-inline-center summarize-enhanced-inline-start summarize-enhanced-message-exclusion-tools">
-    <button id="summarize_enhanced_add_exclusion_rule"
-            type="button"
-            class="menu_button menu_button_icon summarize-button-compact"
-            title="新增 REGEX 排除規則"
-      >
-      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
-        <path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"></path>
-      </svg>
-      <span>規則</span>
-    </button>
-    <button id="summarize_enhanced_add_codeblock_exclusion"
-            type="button"
-            class="menu_button menu_button_icon summarize-button-compact"
-            title="快速新增排除 code block 的 REGEX"
-      >
-      <i class="fa-solid fa-code"></i>
-      <span>排除區塊</span>
-    </button>
-  </div>
-  <div id="summarize_enhanced_message_exclusion_rules" class="summarize-enhanced-message-exclusion-list"></div>
-</div>
-
-<!-- Reference World Book -->
-<div class="content-type-section" style="margin-top: 5px;">
-          <label class="checkbox_label summarize-checkbox-primary" for="memory_reference_worldbook_enabled">
-            <input id="memory_reference_worldbook_enabled" type="checkbox" />
-            <span class="summarize-label-size-14">參考世界書</span>
-          </label>
-
-          <div id="memory_reference_worldbook_settings" class="content-settings" style="display: none;">
-            <label for="memory_reference_worldbook_select">
-              <small>選擇世界書</small>
+          <!-- Chat Messages -->
+          <div class="content-type-section">
+            <label class="checkbox_label summarize-checkbox-primary" for="summarize_enhanced_chat_enabled">
+              <input id="summarize_enhanced_chat_enabled" type="checkbox" />
+              <span class="summarize-label-size-14" data-i18n-text="chatMessagesLabel">聊天訊息</span>
             </label>
-            <div class="summarize-enhanced-row">
-              <select id="memory_reference_worldbook_select" class="text_pole summarize-enhanced-grow">
-                <option value="">-- 請選擇世界書 --</option>
-              </select>
-              <button id="memory_reference_worldbook_refresh" class="menu_button menu_button_icon summarize-button-compact-sm" title="刷新世界書列表">
-                <i class="fa-solid fa-sync"></i>
+
+            <div id="summarize_enhanced_chat_settings" class="content-settings" style="display: none;">
+              <div class="flex-container">
+                <div class="flex1">
+                  <label for="summarize_enhanced_chat_start">
+                    <small data-i18n-text="chatStartLabel">從訊息 # (0 表示第一則)</small>
+                  </label>
+                  <input id="summarize_enhanced_chat_start" type="number" class="text_pole" min="0" value="0" />
+                </div>
+                <div class="flex1">
+                  <label for="summarize_enhanced_chat_end">
+                    <small data-i18n-text="chatEndLabel">到訊息 # (-1 表示最後)</small>
+                  </label>
+                  <input id="summarize_enhanced_chat_end" type="number" class="text_pole" value="-1" />
+                </div>
+              </div>
+
+              <div class="flex-container flexFlowColumn summarize-enhanced-message-type-group"
+                style="margin-top: 0.5rem;">
+                <label>
+                  <small data-i18n-text="messageTypeLabel">訊息類型</small>
+                </label>
+                <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify">
+                  <input id="summarize_enhanced_chat_user" type="checkbox" checked />
+                  <span class="summarize-label-size-13" data-i18n-text="userMessagesLabel">使用者訊息</span>
+                </label>
+                <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify">
+                  <input id="summarize_enhanced_chat_assistant" type="checkbox" checked />
+                  <span class="summarize-label-size-13" data-i18n-text="aiMessagesLabel">AI訊息</span>
+                </label>
+                <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify"
+                  for="summarize_enhanced_chat_include_hidden">
+                  <input id="summarize_enhanced_chat_include_hidden" type="checkbox" />
+                  <span class="summarize-label-size-13" data-i18n-text="includeHiddenLabel">包含隱藏訊息</span>
+                </label>
+              </div>
+
+            </div>
+          </div>
+
+          <!-- Message Management -->
+          <div class="content-type-section summarize-enhanced-message-manage"
+            style="margin-top: 5px; border-top: none; padding-top: 4px;">
+            <small class="summarize-enhanced-subsection-title" data-i18n-text="messageManageTitle">訊息管理</small>
+            <div
+              class="summarize-enhanced-inline-center summarize-enhanced-inline-start summarize-enhanced-hidden-tools">
+              <button id="summarize_enhanced_manage_view_range" type="button"
+                class="menu_button menu_button_icon summarize-button-compact" data-i18n-title="viewRangeTitle"
+                title="查看指定樓層範圍內的訊息">
+                <i class="fa-solid fa-layer-group"></i>
+                <span data-i18n-text="viewRangeLabel">查看範圍</span>
+              </button>
+              <button id="summarize_enhanced_manage_hide_range" type="button"
+                class="menu_button menu_button_icon summarize-button-compact" data-i18n-title="hideRangeTitle"
+                title="隱藏指定樓層範圍">
+                <i class="fa-solid fa-eye-slash"></i>
+                <span data-i18n-text="hideRangeLabel">隱藏訊息</span>
+              </button>
+              <button id="summarize_enhanced_manage_show_range" type="button"
+                class="menu_button menu_button_icon summarize-button-compact" data-i18n-title="showRangeTitle"
+                title="顯示指定樓層範圍">
+                <i class="fa-solid fa-eye"></i>
+                <span data-i18n-text="showRangeLabel">取消隱藏</span>
+              </button>
+              <small id="summarize_enhanced_hidden_message_count" style="color: var(--SmartThemeEmColor);"
+                data-i18n-text="hiddenMessageCountText" data-i18n-params="{&quot;count&quot;:0}">隱藏訊息: 0</small>
+            </div>
+          </div>
+
+          <!-- Message Exclusion -->
+          <div class="content-type-section summarize-enhanced-message-exclusion"
+            style="margin-top: 5px; border-top: none; padding-top: 4px;">
+            <small class="summarize-enhanced-subsection-title" data-i18n-text="messageExclusionTitle">訊息排除</small>
+            <div
+              class="summarize-enhanced-inline-center summarize-enhanced-inline-start summarize-enhanced-message-exclusion-tools">
+              <button id="summarize_enhanced_add_exclusion_rule" type="button"
+                class="menu_button menu_button_icon summarize-button-compact" data-i18n-title="addExclusionRuleTitle"
+                title="新增 REGEX 排除規則">
+                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
+                  <path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"></path>
+                </svg>
+                <span data-i18n-text="addExclusionRuleLabel">規則</span>
+              </button>
+              <button id="summarize_enhanced_add_codeblock_exclusion" type="button"
+                class="menu_button menu_button_icon summarize-button-compact"
+                data-i18n-title="addCodeblockExclusionTitle" title="快速新增排除 code block 的 REGEX">
+                <i class="fa-solid fa-code"></i>
+                <span data-i18n-text="addCodeblockExclusionLabel">排除區塊</span>
               </button>
             </div>
-
-            <div id="memory_reference_worldbook_entries" class="memory-reference-entry-list" style="margin-top: 0.5rem; border: 1px solid var(--SmartThemeBorderColor); border-radius: 0.375rem; padding: 0.5rem; background: var(--black10a);">
-              <small style="color: var(--SmartThemeEmColor);">請先選擇世界書</small>
+            <div id="summarize_enhanced_message_exclusion_rules" class="summarize-enhanced-message-exclusion-list">
             </div>
           </div>
-        </div>
 
-        <!-- Past Summaries -->
-        <div class="content-type-section" style="margin-top: 12px;">
-          <div class="summarize-enhanced-inline-center summarize-enhanced-inline-start summarize-enhanced-summary-history-tools">
-            <label class="checkbox_label summarize-checkbox-primary" for="memory_include_past_summaries" style="margin: 0;">
-              <input id="memory_include_past_summaries" type="checkbox" checked />
-              <span class="summarize-label-size-14">過往總結</span>
+          <!-- Reference World Book -->
+          <div class="content-type-section" style="margin-top: 5px;">
+            <label class="checkbox_label summarize-checkbox-primary" for="memory_reference_worldbook_enabled">
+              <input id="memory_reference_worldbook_enabled" type="checkbox" />
+              <span class="summarize-label-size-14" data-i18n-text="referenceWorldbookLabel">參考世界書</span>
             </label>
-            <button id="memory_view_summary_history"
-                    type="button"
-                  class="menu_button menu_button_icon summarize-button-compact"
-                    title="查看本聊天過往總結，支援編輯與刪除"
-                  >
-              <i class="fa-solid fa-scroll"></i>
-              <span>查看過往總結</span>
-            </button>
-            <small id="memory_summary_history_count" style="color: var(--SmartThemeEmColor);">過往總結: 0</small>
+
+            <div id="memory_reference_worldbook_settings" class="content-settings" style="display: none;">
+              <label for="memory_reference_worldbook_select">
+                <small data-i18n-text="referenceWorldbookSelectLabel">選擇世界書</small>
+              </label>
+              <div class="summarize-enhanced-row">
+                <select id="memory_reference_worldbook_select" class="text_pole summarize-enhanced-grow">
+                  <option value="" data-i18n-text="referenceWorldbookDefaultOption">-- 請選擇世界書 --</option>
+                </select>
+                <button id="memory_reference_worldbook_refresh"
+                  class="menu_button menu_button_icon summarize-button-compact-sm"
+                  data-i18n-title="referenceWorldbookRefreshTitle" title="刷新世界書列表">
+                  <i class="fa-solid fa-sync"></i>
+                </button>
+              </div>
+
+              <div id="memory_reference_worldbook_entries" class="memory-reference-entry-list"
+                style="margin-top: 0.5rem; border: 1px solid var(--SmartThemeBorderColor); border-radius: 0.375rem; padding: 0.5rem; background: var(--black10a);">
+                <small style="color: var(--SmartThemeEmColor);"
+                  data-i18n-text="referenceWorldbookSelectFirst">請先選擇世界書</small>
+              </div>
+            </div>
           </div>
 
-          <div class="summarize-enhanced-centered-field" style="margin-top: 8px; margin-left: 1.5rem;">
-            <label for="memory_past_summaries_limit" class="summarize-enhanced-centered-field-label">
-              <small>納入巨集摘要數</small>
-            </label>
-            <input id="memory_past_summaries_limit"
-                   type="number"
-                   class="text_pole"
-                   min="-1"
-                   step="1"
-                   value="3"
-                   style="width: 110px; text-align: left;" />
-             <small>(新到舊，-1 為全部)</small>
+          <!-- Past Summaries -->
+          <div class="content-type-section" style="margin-top: 12px;">
+            <div
+              class="summarize-enhanced-inline-center summarize-enhanced-inline-start summarize-enhanced-summary-history-tools">
+              <label class="checkbox_label summarize-checkbox-primary" for="memory_include_past_summaries"
+                style="margin: 0;">
+                <input id="memory_include_past_summaries" type="checkbox" checked />
+                <span class="summarize-label-size-14" data-i18n-text="includePastSummariesLabel">參考過往總結</span>
+              </label>
+              <button id="memory_view_summary_history" type="button"
+                class="menu_button menu_button_icon summarize-button-compact" data-i18n-title="viewSummaryHistoryTitle"
+                title="開啟記憶庫，支援編輯、刪除與記憶庫設定">
+                <i class="fa-solid fa-brain"></i>
+                <span data-i18n-text="viewSummaryHistoryLabel">記憶庫</span>
+              </button>
+              <small id="memory_summary_history_count" style="color: var(--SmartThemeEmColor);">過往總結: 0</small>
+            </div>
+
+            <div id="memory_past_summaries_limit_wrapper" class="summarize-enhanced-centered-field"
+              style="margin-top: 8px; margin-left: 1.5rem;">
+              <label for="memory_past_summaries_limit" class="summarize-enhanced-centered-field-label">
+                <small data-i18n-text="pastSummariesLimitLabel">總結 API 納入</small>
+              </label>
+              <input id="memory_past_summaries_limit" type="number" class="text_pole" min="-1" step="1" value="3"
+                style="width: 110px; text-align: left;" />
+              <small data-i18n-text="pastSummariesLimitHint">則 (順序新到舊，-1 為全部)</small>
+            </div>
           </div>
-        </div>
 
         </div>
       </details>
@@ -270,40 +268,40 @@
     <!-- Summary Settings -->
     <div id="summarize_enhanced_memory" class="summarize-enhanced-section">
       <details>
-        <summary><strong>總結設定</strong></summary>
+        <summary><strong data-i18n-text="summarySettingsTitle">總結設定</strong></summary>
         <div style="padding: 10px;">
 
           <!-- Chat Floor Monitor (Hidden) -->
           <div class="chat-floor-monitor" style="display: none;">
-            <span id="memory_chat_floor_count" style="font-size: 0.8em;">正在載入...</span>
+            <span id="memory_chat_floor_count" style="font-size: 0.8em;"
+              data-i18n-text="loadingFloorLabel">正在載入...</span>
           </div>
 
           <!-- Summary Format -->
           <div class="memory-summary-format" style="margin-top: 10px;">
             <label for="memory_summary_format">
-              <small>總結提示詞:</small>
+              <small data-i18n-text="summaryFormatLabel">總結提示詞:</small>
               <button id="reset_memory_summary_format"
-                      class="menu_button menu_button_icon summarize-enhanced-reset-button summarize-enhanced-summary-format-reset"
-                      title="重置為預設值"
-                      type="button">
+                class="menu_button menu_button_icon summarize-enhanced-reset-button summarize-enhanced-summary-format-reset"
+                data-i18n-title="resetSummaryFormatTitle" title="重置為預設值" type="button">
                 <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
                   <path d="M12 5V2L7 7l5 5V9a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"></path>
                 </svg>
-                <span>重置</span>
+                <span data-i18n-text="resetLabel">重置</span>
               </button>
             </label>
-            <textarea id="memory_summary_format"
-                      class="text_pole"
-                      rows="10"
-                      style="width: 100%; font-family: monospace; font-size: 0.75rem;"
-                      placeholder="輸入自訂的總結提示..."></textarea>
+            <textarea id="memory_summary_format" class="text_pole" rows="10"
+              style="width: 100%; font-family: monospace; font-size: 0.75rem;"
+              data-i18n-placeholder="summaryFormatPlaceholder" placeholder="輸入自訂的總結提示..."></textarea>
 
-            <details id="memory_available_macros_card" style="margin-top: 8px; padding: 8px; border: 1px dashed var(--SmartThemeBorderColor); border-radius: 6px; background: var(--black5a);">
+            <details id="memory_available_macros_card"
+              style="margin-top: 8px; padding: 8px; border: 1px dashed var(--SmartThemeBorderColor); border-radius: 6px; background: var(--black5a);">
               <summary style="cursor: pointer;">
                 <small id="memory_available_macros_title" style="color: var(--SmartThemeEmColor);">可用巨集</small>
               </summary>
               <div style="margin-top: 6px;">
-                <small id="memory_macro_chat_messages" style="display: block;">{{chat_messages}}：手動總結或自動總結選定範圍的聊天內容</small>
+                <small id="memory_macro_chat_messages"
+                  style="display: block;">{{chat_messages}}：手動總結或自動總結選定範圍的聊天內容</small>
                 <small id="memory_macro_persona" style="display: block;">{{persona}}：使用者資訊</small>
                 <small id="memory_macro_description" style="display: block;">{{description}}：角色資訊</small>
                 <small id="memory_macro_worldbook" style="display: block;">{{worldbook}}：勾選的世界書條目內容</small>
@@ -319,25 +317,25 @@
           <div class="memory-summary-word-count" style="margin-top: 10px;">
             <div class="summarize-enhanced-wordlang-row">
               <div class="summarize-enhanced-centered-field summarize-enhanced-word-field">
-                <label for="memory_summary_word_count" class="summarize-enhanced-centered-field-label" style="display:block; width:100%;">
-                  <small>總結字數</small>
+                <label for="memory_summary_word_count" class="summarize-enhanced-centered-field-label"
+                  style="display:block; width:100%;">
+                  <small data-i18n-text="summaryWordCountLabel">總結字數</small>
                 </label>
-                <input id="memory_summary_word_count"
-                       type="text"
-                       class="text_pole"
-                       value="50-100"
-                       placeholder="例如: 100 或 50-100"
-                       style="width: 100%; text-align: left; margin-top: 4px;" />
+                <input id="memory_summary_word_count" type="text" class="text_pole" value="50-100"
+                  data-i18n-placeholder="summaryWordCountPlaceholder" placeholder="例如: 100 或 50-100"
+                  style="width: 100%; text-align: left; margin-top: 4px;" />
               </div>
               <div class="summarize-enhanced-centered-field summarize-enhanced-lang-field">
-                <label for="memory_summary_language" class="summarize-enhanced-centered-field-label" style="display:block; width:100%;">
+                <label for="memory_summary_language" class="summarize-enhanced-centered-field-label"
+                  style="display:block; width:100%;">
                   <small id="memory_summary_language_label">摘要語言</small>
                 </label>
-                <select id="memory_summary_language" class="text_pole" style="width: 100%; text-align: left; margin-top: 4px;">
-                  <option value="Traditional Chinese">繁體中文</option>
-                  <option value="Simplified Chinese">簡體中文</option>
-                  <option value="English">英文</option>
-                  <option value="Japanese">日文</option>
+                <select id="memory_summary_language" class="text_pole"
+                  style="width: 100%; text-align: left; margin-top: 4px;">
+                  <option value="Traditional Chinese" data-i18n-text="langTraditionalChinese">繁體中文</option>
+                  <option value="Simplified Chinese" data-i18n-text="langSimplifiedChinese">簡體中文</option>
+                  <option value="English" data-i18n-text="langEnglish">英文</option>
+                  <option value="Japanese" data-i18n-text="langJapanese">日文</option>
                 </select>
               </div>
             </div>
@@ -345,9 +343,10 @@
 
           <!-- Auto Create World Book Checkbox -->
           <div class="memory-auto-create-wb" style="margin-top: 10px;">
-            <label class="checkbox_label summarize-checkbox-primary" for="memory_auto_create_world_book" title="總結後自動加入世界書">
+            <label class="checkbox_label summarize-checkbox-primary" for="memory_auto_create_world_book"
+              data-i18n-title="autoCreateWorldBookTitle" title="總結後自動加入世界書">
               <input id="memory_auto_create_world_book" type="checkbox" />
-              <span class="summarize-label-size-14">總結後納入世界書</span>
+              <span class="summarize-label-size-14" data-i18n-text="autoCreateWorldBookLabel">總結後納入世界書</span>
             </label>
 
             <!-- World Book Mode Selection -->
@@ -355,52 +354,56 @@
               <!-- 指定世界書區塊（不選即自動創建並連結至聊天世界書） -->
               <div style="margin-bottom: 8px;">
                 <label for="memory_worldbook_select">
-                  <small>指定世界書（選填）:</small>
+                  <small data-i18n-text="worldbookSpecifyLabel">指定世界書（選填）:</small>
                 </label>
                 <div class="summarize-enhanced-row">
                   <select id="memory_worldbook_select" class="text_pole summarize-enhanced-grow">
-                    <option value="">-- 不指定（自動創建） --</option>
+                    <option value="" data-i18n-text="worldbookNoneOption">-- 不指定（自動創建） --</option>
                   </select>
-                  <button id="memory_worldbook_refresh_list" class="menu_button menu_button_icon summarize-button-compact-sm" title="刷新世界書列表">
+                  <button id="memory_worldbook_refresh_list"
+                    class="menu_button menu_button_icon summarize-button-compact-sm"
+                    data-i18n-title="referenceWorldbookRefreshTitle" title="刷新世界書列表">
                     <i class="fa-solid fa-sync"></i>
                   </button>
                 </div>
                 <small style="display: block; margin-top: 4px; color: var(--SmartThemeEmColor);">
                   <i class="fa-solid fa-circle-info"></i>
-                  未指定時將自動創建世界書並連結至當前聊天；指定後則絕對不會自動連結聊天。
+                  <span data-i18n-text="worldbookAutoLinkHint">未指定時將自動創建世界書並連結至當前聊天；指定後則絕對不會自動連結聊天。</span>
                 </small>
               </div>
 
               <!-- 隱藏的 radio 按鈕（保持相容性） -->
-              <input type="radio" name="memory_worldbook_mode" id="memory_worldbook_mode_auto" value="auto" checked style="display:none;" />
-              <input type="radio" name="memory_worldbook_mode" id="memory_worldbook_mode_specify" value="specify" style="display:none;" />
+              <input type="radio" name="memory_worldbook_mode" id="memory_worldbook_mode_auto" value="auto" checked
+                style="display:none;" />
+              <input type="radio" name="memory_worldbook_mode" id="memory_worldbook_mode_specify" value="specify"
+                style="display:none;" />
               <!-- 隱藏的 link_to_chat checkbox（保持相容性） -->
               <input id="memory_worldbook_link_to_chat" type="checkbox" style="display:none;" />
 
               <details id="memory_worldbook_entry_settings" style="margin-top: 8px;">
-                <summary><small>詳細設定</small></summary>
+                <summary><small data-i18n-text="worldbookDetailSettingsTitle">詳細設定</small></summary>
                 <div style="margin-top: 6px;">
-                  <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify" for="memory_worldbook_create_primary_keyword">
+                  <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify"
+                    for="memory_worldbook_create_primary_keyword">
                     <input id="memory_worldbook_create_primary_keyword" type="checkbox" />
-                    <span class="summarize-label-size-13">建立主要關鍵字</span>
+                    <span class="summarize-label-size-13"
+                      data-i18n-text="worldbookCreatePrimaryKeywordLabel">建立主要關鍵字</span>
                   </label>
 
                   <label for="memory_worldbook_primary_keyword" style="display: block; margin-top: 6px;">
-                    <small>主要關鍵字</small>
+                    <small data-i18n-text="worldbookPrimaryKeywordLabel">主要關鍵字</small>
                   </label>
-                  <input id="memory_worldbook_primary_keyword"
-                         type="text"
-                         class="text_pole"
-                         style="width: 100%;"
-                         placeholder="例如：#12-20, 重要轉折, {{entry_name}}" />
-                  <small style="display: block; margin-top: 4px; color: var(--SmartThemeEmColor);">
+                  <input id="memory_worldbook_primary_keyword" type="text" class="text_pole" style="width: 100%;"
+                    data-i18n-placeholder="primaryKeywordPlaceholder" placeholder="例如：#12-20, 重要轉折, {{entry_name}}" />
+                  <small style="display: block; margin-top: 4px; color: var(--SmartThemeEmColor);"
+                    data-i18n-text="primaryKeywordHint">
                     使用逗號可建立多個關鍵字；留空則預設為樓層範圍。
                   </small>
 
                   <div style="display: flex; align-items: center; gap: 12px; margin-top: 6px; flex-wrap: wrap;">
                     <div style="display: flex; align-items: center; gap: 6px;">
                       <label for="memory_worldbook_entry_state" style="margin: 0; white-space: nowrap;">
-                        <small>條目狀態</small>
+                        <small data-i18n-text="entryStateLabel">條目狀態</small>
                       </label>
                       <select id="memory_worldbook_entry_state" class="text_pole" style="width: auto;">
                         <option value="always">🔵</option>
@@ -410,43 +413,40 @@
                     </div>
                     <div style="display: flex; align-items: center; gap: 6px;">
                       <label for="memory_worldbook_insertion_position" style="margin: 0; white-space: nowrap;">
-                        <small>插入位置</small>
+                        <small data-i18n-text="insertionPositionLabel">注入位置</small>
                       </label>
                       <select id="memory_worldbook_insertion_position" class="text_pole" style="width: auto;">
-                        <option value="0">角色定義之前</option>
-                        <option value="1" selected>角色定義之後</option>
-                        <option value="5">範例訊息之前</option>
-                        <option value="6">範例訊息之後</option>
-                        <option value="2">作者備註之前</option>
-                        <option value="3">作者備註之後</option>
+                        <option value="0" data-i18n-text="posBeforeChar">角色定義之前</option>
+                        <option value="1" selected data-i18n-text="posAfterChar">角色定義之後</option>
+                        <option value="5" data-i18n-text="posBeforeExample">範例訊息之前</option>
+                        <option value="6" data-i18n-text="posAfterExample">範例訊息之後</option>
+                        <option value="2" data-i18n-text="posBeforeAuthorNote">作者備註之前</option>
+                        <option value="3" data-i18n-text="posAfterAuthorNote">作者備註之後</option>
                         <option value="4:0">@ D ⚙️</option>
                         <option value="4:1">@ D 👤</option>
                         <option value="4:2">@ D 🤖</option>
                       </select>
                     </div>
-                    <div id="memory_worldbook_insertion_depth_settings" style="display: none; align-items: center; gap: 6px;">
+                    <div id="memory_worldbook_insertion_depth_settings"
+                      style="display: none; align-items: center; gap: 6px;">
                       <label for="memory_worldbook_insertion_depth" style="margin: 0; white-space: nowrap;">
-                        <small>插入深度</small>
+                        <small data-i18n-text="insertionDepthLabel">注入深度</small>
                       </label>
-                      <input id="memory_worldbook_insertion_depth"
-                             type="number"
-                             class="text_pole"
-                             min="0"
-                             max="1000"
-                             step="1"
-                             value="4"
-                             style="width: 5em;" />
+                      <input id="memory_worldbook_insertion_depth" type="number" class="text_pole" min="0" max="1000"
+                        step="1" value="4" style="width: 5em;" />
                     </div>
                   </div>
 
                   <div style="margin-top: 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-                    <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify" for="memory_worldbook_exclude_recursion">
+                    <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify"
+                      for="memory_worldbook_exclude_recursion">
                       <input id="memory_worldbook_exclude_recursion" type="checkbox" />
-                      <span class="summarize-label-size-13">不可遞迴</span>
+                      <span class="summarize-label-size-13" data-i18n-text="excludeRecursionLabel">不可遞迴</span>
                     </label>
-                    <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify" for="memory_worldbook_prevent_recursion">
+                    <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify"
+                      for="memory_worldbook_prevent_recursion">
                       <input id="memory_worldbook_prevent_recursion" type="checkbox" />
-                      <span class="summarize-label-size-13">防止進一步遞迴</span>
+                      <span class="summarize-label-size-13" data-i18n-text="preventRecursionLabel">防止進一步遞迴</span>
                     </label>
                   </div>
                 </div>
@@ -454,12 +454,124 @@
             </div>
           </div>
 
+          <!-- Memory Bank -->
+          <div class="memory-independent-section" style="margin-top: 15px;">
+            <div
+              class="summarize-enhanced-inline-center summarize-enhanced-inline-start summarize-enhanced-summary-history-tools">
+              <label class="checkbox_label summarize-checkbox-primary" for="memory_indep_auto_add"
+                data-i18n-title="bankInjectionTitle" title="開啟功能則將記憶庫內容依設定條件推送至提示詞" style="margin: 0;">
+                <input id="memory_indep_auto_add" type="checkbox" />
+                <span class="summarize-label-size-14" data-i18n-text="bankInjectionLabel">啟用記憶庫注入</span>
+              </label>
+              <button id="memory_bank_button_settings" type="button"
+                class="menu_button menu_button_icon summarize-button-compact" data-i18n-title="viewSummaryHistoryTitle"
+                title="開啟記憶庫，支援編輯、刪除與記憶庫設定">
+                <i class="fa-solid fa-brain"></i>
+                <span data-i18n-text="viewSummaryHistoryLabel">記憶庫</span>
+              </button>
+              <small id="memory_indep_entry_count" style="color: var(--SmartThemeEmColor);"></small>
+            </div>
+            <small style="display: block; margin-top: 4px; color: var(--SmartThemeEmColor);">
+              <i class="fa-solid fa-circle-info"></i>
+              <span data-i18n-html="bankInfoHintHtml">每則聊天獨立記憶庫。類世界書功能，省去多則世界書綁定/管理；<code>/memindep</code>
+                指令快速開啟面板；<code>{{independent_memory}}</code> ：記憶庫目前生效的內容 (僅在「注入位置」設為「巨集注入」時才會有內容)</span>
+            </small>
+
+            <!-- Compress Prompt -->
+            <details id="memory_compress_prompt_details" style="margin-top: 8px;">
+              <summary><small data-i18n-text="compressPromptTitle">壓縮總結提示詞</small></summary>
+              <div style="margin-top: 6px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                  <small style="color: var(--SmartThemeEmColor);" data-i18n-text="compressPromptHint">批量操作「壓縮總結」時使用；巨集與總結提示詞共用。送出順序：此提示詞 → 勾選條目內容。可用 {{compress_content}} 指定內容位置。</small>
+                  <button id="reset_memory_compress_prompt" type="button"
+                    class="menu_button menu_button_icon summarize-button-compact" data-i18n-title="compressPromptResetTitle"
+                    title="重置為預設">
+                    <i class="fa-solid fa-rotate-left"></i>
+                  </button>
+                </div>
+                <textarea id="memory_compress_prompt" class="text_pole" rows="8"
+                  style="width: 100%; margin-top: 4px; resize: vertical;"></textarea>
+              </div>
+            </details>
+
+            <!-- Memory Bank Prefix + Entry Rule (side by side) -->
+            <div style="display: flex; align-items: flex-start; gap: 12px; margin-top: 8px; flex-wrap: wrap;">
+              <details id="memory_bank_prefix_details" style="flex: 1 1 240px; min-width: 200px; display: none;">
+                <summary><small data-i18n-text="bankPrefixRuleTitle">注入規則</small></summary>
+                <div style="margin-top: 6px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                  <div style="display: flex; align-items: center; gap: 6px;">
+                    <label for="memory_bank_position" style="margin: 0; white-space: nowrap;">
+                      <small data-i18n-text="bankInjectPositionLabel">記憶注入位置</small>
+                    </label>
+                    <select id="memory_bank_position" class="text_pole" style="width: auto;">
+                      <option value="before_main" data-i18n-text="posBeforeMain">主提示詞前</option>
+                      <option value="after_main" data-i18n-text="posAfterMain">主提示詞後</option>
+                      <option value="depth:0">@D ⚙️</option>
+                      <option value="depth:1">@D 👤</option>
+                      <option value="depth:2">@D 🤖</option>
+                      <option value="macro" data-i18n-text="macroInjection">巨集注入</option>
+                    </select>
+                  </div>
+                  <div id="memory_bank_depth_settings" style="display: none; align-items: center; gap: 6px;">
+                    <label for="memory_bank_depth" style="margin: 0; white-space: nowrap;">
+                      <small data-i18n-text="depthLabel">深度</small>
+                    </label>
+                    <input id="memory_bank_depth" type="number" class="text_pole" min="0" max="1000" step="1" value="4"
+                      style="width: 5em;" />
+                  </div>
+                </div>
+                <label for="memory_bank_prefix" style="display: block; margin-top: 8px;">
+                  <small data-i18n-text="bankPrefixLabel">注入前綴（選填）</small>
+                </label>
+                <textarea id="memory_bank_prefix" class="text_pole" rows="3"
+                  style="width: 100%; margin-top: 4px; resize: vertical;" data-i18n-placeholder="bankPrefixPlaceholder"
+                  placeholder="以下為過往總結記憶："></textarea>
+              </details>
+
+              <div id="memory_bank_entry_rule_settings" style="flex: 1 1 240px; min-width: 200px; display: none;">
+                <details id="memory_bank_entry_rule_details">
+                  <summary><small data-i18n-text="bankEntryRuleTitle">建立條目規則</small></summary>
+                  <div style="margin-top: 6px;">
+                    <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify"
+                      for="memory_bank_create_primary_keyword">
+                      <input id="memory_bank_create_primary_keyword" type="checkbox" />
+                      <span class="summarize-label-size-13"
+                        data-i18n-text="worldbookCreatePrimaryKeywordLabel">建立主要關鍵字</span>
+                    </label>
+
+                    <label for="memory_bank_primary_keyword" style="display: block; margin-top: 6px;">
+                      <small data-i18n-text="worldbookPrimaryKeywordLabel">主要關鍵字</small>
+                    </label>
+                    <input id="memory_bank_primary_keyword" type="text" class="text_pole" style="width: 100%;"
+                      data-i18n-placeholder="primaryKeywordPlaceholder" placeholder="例如：#12-20, 重要轉折, {{entry_name}}" />
+                    <small style="display: block; margin-top: 4px; color: var(--SmartThemeEmColor);"
+                      data-i18n-text="primaryKeywordHint">
+                      使用逗號可建立多個關鍵字；留空則預設為樓層範圍。
+                    </small>
+
+                    <div style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
+                      <label for="memory_bank_entry_state" style="margin: 0; white-space: nowrap;">
+                        <small data-i18n-text="entryStateLabel">條目狀態</small>
+                      </label>
+                      <select id="memory_bank_entry_state" class="text_pole" style="width: auto;">
+                        <option value="constant">🔵</option>
+                        <option value="keyword">🟢</option>
+                        <option value="vector">🔗</option>
+                      </select>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </div>
+
           <!-- Auto-Summarize Settings -->
           <div class="memory-auto-summarize-section" style="margin-top: 15px;">
-            <label class="checkbox_label summarize-checkbox-primary" for="memory_auto_summarize_enabled" title="啟用自動總結功能">
+            <label class="checkbox_label summarize-checkbox-primary" for="memory_auto_summarize_enabled"
+              data-i18n-title="autoSummarizeEnabledTitle" title="啟用自動總結功能">
               <input id="memory_auto_summarize_enabled" type="checkbox" />
               <span class="summarize-label-size-14">
-                <i class="fa-solid fa-magic"></i> 啟用自動總結
+                <i class="fa-solid fa-magic"></i> <span data-i18n-text="autoSummarizeEnabledLabel">啟用自動總結</span>
               </span>
             </label>
 
@@ -467,71 +579,55 @@
               <div style="display: flex; gap: 10px; align-items: flex-end;">
                 <div style="flex: 1; display: flex; flex-direction: column; align-items: flex-start; text-align: left;">
                   <label for="memory_auto_summarize_interval" style="margin-bottom: 4px;">
-                    <small>更新層數</small>
+                    <small data-i18n-text="updateFloorsLabel">更新層數</small>
                   </label>
-                  <input id="memory_auto_summarize_interval"
-                         type="number"
-                         class="text_pole"
-                         min="1"
-                         max="200"
-                         value="10"
-                         title="累積多少層新回覆後觸發自動總結"
-                         style="width: 100%;" />
+                  <input id="memory_auto_summarize_interval" type="number" class="text_pole" min="1" max="200"
+                    value="10" data-i18n-title="updateFloorsTitle" title="累積多少層新回覆後觸發自動總結" style="width: 100%;" />
                 </div>
                 <div style="flex: 1; display: flex; flex-direction: column; align-items: flex-start; text-align: left;">
                   <label for="memory_auto_summarize_count" style="margin-bottom: 4px;">
-                    <small>總結層數</small>
+                    <small data-i18n-text="summarizeFloorsLabel">總結層數</small>
                   </label>
-                  <input id="memory_auto_summarize_count"
-                         type="number"
-                         class="text_pole"
-                         min="1"
-                         max="200"
-                         value="10"
-                         title="每次總結保留邊界之上的多少層"
-                         style="width: 100%;" />
+                  <input id="memory_auto_summarize_count" type="number" class="text_pole" min="1" max="200" value="10"
+                    data-i18n-title="summarizeFloorsTitle" title="每次總結保留邊界之上的多少層" style="width: 100%;" />
                 </div>
                 <div style="flex: 1; display: flex; flex-direction: column; align-items: flex-start; text-align: left;">
                   <label for="memory_auto_summarize_retain_floors" style="margin-bottom: 4px;">
-                    <small>保留層數</small>
+                    <small data-i18n-text="retainFloorsLabel">保留層數</small>
                   </label>
-                  <input id="memory_auto_summarize_retain_floors"
-                         type="number"
-                         class="text_pole"
-                         min="0"
-                         max="500"
-                         value="0"
-                         title="保留最新 N 層不被總結（0 表示不保留，總結至當前樓層）"
-                         style="width: 100%;" />
+                  <input id="memory_auto_summarize_retain_floors" type="number" class="text_pole" min="0" max="500"
+                    value="0" data-i18n-title="retainFloorsTitle" title="保留最新 N 層不被總結（0 表示不保留，總結至當前樓層）"
+                    style="width: 100%;" />
                 </div>
               </div>
               <small style="display: block; margin-top: 4px; color: var(--SmartThemeEmColor);">
                 <i class="fa-solid fa-circle-info"></i>
-                每累積「更新層數」層後觸發，總結保留邊界之上的「總結層數」層，保留最新「保留層數」層不被總結。
+                <span data-i18n-text="autoSummarizeHint">每累積「更新層數」層後觸發，總結保留邊界之上的「總結層數」層，保留最新「保留層數」層不被總結。</span>
               </small>
 
               <!-- Auto-Summarize Status -->
               <div id="memory_auto_summarize_status" style="margin-top: 8px; display: none;">
                 <div class="memory-auto-summarize-actions">
                   <small style="color: var(--SmartThemeEmColor);">
-                    下次自動總結: <span id="memory_next_auto_summarize_floor">-</span>
+                    <span data-i18n-text="nextAutoSummarizeLabel">下次自動總結:</span> <span
+                      id="memory_next_auto_summarize_floor">-</span>
                   </small>
-                  <button id="memory_edit_next_auto_summarize_floor"
-                          type="button"
-                          class="menu_button menu_button_icon summarize-enhanced-svg-icon-button summarize-enhanced-status-action-button"
-                          title="手動設定下次自動總結樓層">
+                  <button id="memory_edit_next_auto_summarize_floor" type="button"
+                    class="menu_button menu_button_icon summarize-enhanced-svg-icon-button summarize-enhanced-status-action-button"
+                    data-i18n-title="editNextFloorTitle" title="手動設定下次自動總結樓層">
                     <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
-                      <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zm2.92 2.33H5v-.92l8.06-8.06.92.92L5.92 19.58zM20.71 7.04a1 1 0 0 0 0-1.41L18.37 3.3a1 1 0 0 0-1.41 0l-1.13 1.13 3.75 3.75 1.13-1.14z"></path>
+                      <path
+                        d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zm2.92 2.33H5v-.92l8.06-8.06.92.92L5.92 19.58zM20.71 7.04a1 1 0 0 0 0-1.41L18.37 3.3a1 1 0 0 0-1.41 0l-1.13 1.13 3.75 3.75 1.13-1.14z">
+                      </path>
                     </svg>
                   </button>
-                  <button id="memory_reset_auto_summarize"
-                          type="button"
-                          class="menu_button menu_button_icon summarize-enhanced-reset-button summarize-enhanced-status-action-button"
-                          title="重置自動總結基準點為當前樓層">
+                  <button id="memory_reset_auto_summarize" type="button"
+                    class="menu_button menu_button_icon summarize-enhanced-reset-button summarize-enhanced-status-action-button"
+                    data-i18n-title="resetAutoSummarizeTitle" title="重置自動總結基準點為當前樓層">
                     <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
                       <path d="M12 5V2L7 7l5 5V9a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"></path>
                     </svg>
-                    <span>重置</span>
+                    <span data-i18n-text="resetLabel">重置</span>
                   </button>
                 </div>
                 <div id="memory_auto_summarize_range_hint" style="margin-top: 4px;">
@@ -545,10 +641,11 @@
 
           <!-- Hide Floors After Summary -->
           <div style="margin-top: 15px; margin-bottom: 10px;">
-            <label class="checkbox_label summarize-checkbox-primary" for="memory_hide_floors_after_summary" title="總結成功後自動隱藏被總結的樓層">
+            <label class="checkbox_label summarize-checkbox-primary" for="memory_hide_floors_after_summary"
+              data-i18n-title="hideFloorsTitle" title="總結成功後自動隱藏被總結的樓層">
               <input id="memory_hide_floors_after_summary" type="checkbox" />
               <span class="summarize-label-size-14">
-                <i class="fa-solid fa-eye-slash"></i> 總結時隱藏樓層
+                <i class="fa-solid fa-eye-slash"></i> <span data-i18n-text="hideFloorsLabel">總結時隱藏樓層</span>
               </span>
             </label>
           </div>
@@ -558,19 +655,17 @@
 
     <div class="summarize-enhanced-section memory-maintenance-panel">
       <div class="memory-maintenance-actions">
-        <button id="memory_reset_defaults"
-                type="button"
-                class="menu_button menu_button_icon memory-maintenance-action-button"
-                title="恢復預設並清除所有快取">
+        <button id="memory_reset_defaults" type="button"
+          class="menu_button menu_button_icon memory-maintenance-action-button" data-i18n-title="resetDefaultsTitle"
+          title="恢復預設並清除所有快取">
           <i class="fa-solid fa-triangle-exclamation"></i>
-          <span>恢復預設</span>
+          <span data-i18n-text="resetDefaultsLabel">恢復預設</span>
         </button>
-        <button id="memory_clear_chat_cache"
-                type="button"
-                class="menu_button menu_button_icon memory-maintenance-action-button"
-                title="只清理目前聊天的快取">
+        <button id="memory_clear_chat_cache" type="button"
+          class="menu_button menu_button_icon memory-maintenance-action-button" data-i18n-title="clearChatCacheTitle"
+          title="只清理目前聊天的快取">
           <i class="fa-solid fa-broom"></i>
-          <span>清理本次快取</span>
+          <span data-i18n-text="clearChatCacheLabel">清理本次快取</span>
         </button>
       </div>
     </div>

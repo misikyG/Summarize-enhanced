@@ -5,6 +5,7 @@
  */
 import { chat_metadata, saveMetadata } from '../../../../../../../script.js';
 import { createWorldInfoEntry, saveWorldInfo } from '../../../../../../world-info.js';
+import { tSummary } from '../../ui/i18n/summaryI18n.js';
 
 const REQUEST_TIMEOUT_MS = 150000;
 const WORLD_INFO_POSITION = {
@@ -129,7 +130,7 @@ export class MemoryService {
         const expected = binding && typeof binding === 'object'
             ? binding
             : this.getCurrentChatPersistBinding(context);
-        const current = this.getCurrentChatPersistBinding(context);
+        const current = this.getCurrentChatPersistBinding();
 
         if (!expected?.scopeKey || !current.scopeKey) {
             return false;
@@ -156,7 +157,7 @@ export class MemoryService {
             this.eventBus?.emit('memory:message-start', { prompt, options });
 
             if (apiSource !== 'st_api') {
-                throw new Error(`不支援的 API 來源: ${apiSource}`);
+                throw new Error(tSummary('unsupportedApiSource', { source: apiSource }));
             }
 
             const response = await this.callSTSharedAPI(prompt, apiConfig, maxTokens);
@@ -544,7 +545,7 @@ export class MemoryService {
         const { main_api } = await import('../../../../../../../script.js');
 
         if (!main_api) {
-            throw new Error('SillyTavern 尚未設定 API，請先在主介面設定 API 連線');
+            throw new Error(tSummary('apiNotConfigured'));
         }
 
         const selectedProfile = String(config?.stConnectionProfile || '').trim();
@@ -555,7 +556,7 @@ export class MemoryService {
         if (selectedProfile) {
             const profile = await this.getSTConnectionProfileByName(selectedProfile);
             if (!profile) {
-                throw new Error(`找不到 API 連線檔: ${selectedProfile}`);
+                throw new Error(tSummary('apiProfileNotFound', { name: selectedProfile }));
             }
 
             Object.assign(effectiveSettings, profile.connectionConfig || {});
@@ -590,7 +591,7 @@ export class MemoryService {
         });
 
         if (!model) {
-            throw new Error('無法偵測到當前使用的模型，請確認 SillyTavern 的 API 設定');
+            throw new Error(tSummary('modelNotDetected'));
         }
 
         return {
@@ -690,14 +691,14 @@ export class MemoryService {
 
             if (!response.ok) {
                 const error = await response.text();
-                throw new Error(`ST API 錯誤: ${error}`);
+                throw new Error(tSummary('stApiError', { message: error }));
             }
 
             const data = await response.json();
             return data.choices?.[0]?.message?.content || '';
         } catch (error) {
             if (error.name === 'AbortError') {
-                throw new Error(`API 請求超時（${REQUEST_TIMEOUT_MS / 1000}秒）`);
+                throw new Error(tSummary('apiTimeout', { seconds: REQUEST_TIMEOUT_MS / 1000 }));
             }
             throw error;
         } finally {
@@ -728,12 +729,14 @@ export class MemoryService {
 
             await saveWorldInfo(worldBookName, worldBookData, true);
 
-            const shouldLinkToChat = !!options.linkToChat;
+            const shouldLinkToChat = !specifiedWorldBookName && !!options.linkToChat;
+            let boundToChatLore = false;
 
             if (shouldLinkToChat && chat_metadata && this.canPersistChatMetadata(metadataPersistBinding, context)) {
                 chat_metadata['world_info'] = worldBookName;
                 if (saveMetadata) {
                     await saveMetadata();
+                    boundToChatLore = true;
                 }
 
                 const $ = window.$;
@@ -747,7 +750,7 @@ export class MemoryService {
             this.eventBus?.emit('memory:worldbook-created', {
                 name: worldBookName,
                 data: worldBookData,
-                boundToChatLore: shouldLinkToChat,
+                boundToChatLore,
                 newEntry: Boolean(summary),
                 isNewWorldBook,
             });
@@ -756,7 +759,7 @@ export class MemoryService {
                 success: true,
                 name: worldBookName,
                 data: worldBookData,
-                boundToChatLore: shouldLinkToChat,
+                boundToChatLore,
                 newEntry: Boolean(summary),
                 isNewWorldBook,
             };
@@ -815,18 +818,18 @@ export class MemoryService {
 
         const match = String(chatId).match(/(\d{4})-(\d{1,2})-(\d{1,2})\s*@?\s*(\d{1,2})h\s*(\d{1,2})m/);
         if (!match) {
-            return characterName;
+            return `${characterName} - 記憶`;
         }
 
         const [, yearFull, month, day, hour, minute] = match;
         const stamp = `${yearFull.slice(2)}${month.padStart(2, '0')}${day.padStart(2, '0')} ${hour.padStart(2, '0')}${minute.padStart(2, '0')}`;
-        return `${characterName} ${stamp}`;
+        return `${characterName} - 記憶 ${stamp}`;
     }
 
     appendSummaryEntry(worldBookName, worldBookData, summaryText, floorRange, entryOptions = {}) {
         const newEntry = createWorldInfoEntry(worldBookName, worldBookData);
         if (!newEntry) {
-            throw new Error('創建世界書條目失敗');
+            throw new Error(tSummary('createWorldbookEntryFailed'));
         }
 
         const existingEntries = Object.values(worldBookData.entries || {});

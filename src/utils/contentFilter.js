@@ -1,3 +1,5 @@
+import { tSummary } from '../ui/i18n/summaryI18n.js';
+
 export function shouldSkipContent(text, blacklist) {
     if (!blacklist || blacklist.length === 0) return false;
 
@@ -91,7 +93,7 @@ function normalizeRegexRuleFlags(flags = '') {
 export function buildRegexFromRulePattern(pattern) {
     const normalizedPattern = normalizeMessageExclusionPattern(pattern);
     if (!normalizedPattern) {
-        throw new Error('REGEX 不可為空');
+        throw new Error(tSummary('exclusionEmptyRegex'));
     }
 
     const literalMatch = normalizedPattern.match(/^\/([\s\S]*)\/([a-z]*)$/i);

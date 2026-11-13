@@ -3,6 +3,7 @@
   "loading_order": 5000,
   "requires": [],
   "optional": [],
+  "generate_interceptor": "summarizeEnhanced_independentMemory_rearrangeChat",
   "js": "index.js",
   "css": "style.css",
   "author": "阿包",

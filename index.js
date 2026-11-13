@@ -7,6 +7,7 @@ import {
   event_types,
   getRequestHeaders,
   saveSettingsDebounced,
+  chat,
 } from '../../../../script.js';
 
 let refreshSwipeButtons = null;
@@ -14,7 +15,7 @@ import('../../../../script.js').then(module => {
   if (typeof module.refreshSwipeButtons === 'function') {
     refreshSwipeButtons = module.refreshSwipeButtons;
   }
-}).catch(() => {});
+}).catch(() => { });
 
 import {
   extension_settings,
@@ -26,13 +27,14 @@ import { tSummary } from './src/ui/i18n/summaryI18n.js';
 
 import { MemoryService } from './src/core/memory/MemoryService.js';
 import { MemoryUI } from './src/ui/components/MemoryUI.js';
+import { IndependentMemoryService, INDEPENDENT_MEMORY_GENERATE_INTERCEPTOR_NAME } from './src/core/memory/IndependentMemoryService.js';
 import {
   cloneValue,
   createDefaultMemorySettings,
   mapLegacyDetailLevelToWordCount,
   mergeDeep,
+  normalizeMemoryIndependentMemorySettings,
   normalizeSummaryLanguage,
-  normalizeSummaryHistoryDisplayOrder,
   normalizeSummaryWordCount,
   normalizeWorldBookInsertionDepth,
   normalizeWorldBookInsertionPosition,
@@ -46,6 +48,10 @@ const DEFAULT_CODE_BLOCK_EXCLUSION_REGEX = '```[\\s\\S]*?```';
 const MESSAGE_EXCLUSION_LIST_PREFIX_REGEX = /^(?:[-*+]\s+|\d+[.)]\s+)/;
 let hiddenMessageMutationObserver = null;
 let hiddenMessageEventListeners = [];
+let independentMemoryServiceInstance = null;
+
+globalThis[INDEPENDENT_MEMORY_GENERATE_INTERCEPTOR_NAME] = (...args) =>
+  independentMemoryServiceInstance?.refreshActivePrompts(...args);
 
 function resolveCurrentExtensionId() {
   try {
@@ -60,6 +66,130 @@ function resolveCurrentExtensionId() {
   }
 
   return 'third-party/Summarize-enhanced';
+}
+
+/**
+ * 註冊 {{independent_memory}} 巨集：回傳記憶庫目前生效的內容，僅在注入位置設為「巨集注入」時才會有內容。
+ */
+async function registerIndependentMemoryMacro(independentMemoryService) {
+  const handler = () => independentMemoryService.getMacroContent();
+
+  try {
+    const [macroSystem, macroParserModule, powerUserModule] = await Promise.all([
+      import('/scripts/macros/macro-system.js'),
+      import('/scripts/macros.js'),
+      import('/scripts/power-user.js'),
+    ]);
+
+    if (powerUserModule.power_user?.experimental_macro_engine) {
+      macroSystem.macros.register('independent_memory', {
+        category: macroSystem.MacroCategory.PROMPTS,
+        description: 'Returns the currently active entries in the memory bank (only when insertion position is set to macro).',
+        handler,
+      });
+    } else {
+      macroParserModule.MacrosParser.registerMacro(
+        'independent_memory',
+        handler,
+        'Returns the currently active entries in the memory bank (only when insertion position is set to macro).',
+      );
+    }
+  } catch (error) {
+    try {
+      const context = getContext();
+      if (typeof context.registerMacro === 'function') {
+        context.registerMacro('independent_memory', handler);
+        return;
+      }
+    } catch {
+    }
+    console.warn('Summary Helper: 註冊 {{independent_memory}} 巨集失敗:', error);
+  }
+}
+
+/**
+ * 註冊 /memindep 斜線指令，快速開啟記憶庫管理面板（與「過往總結」共用同一個彈窗）。
+ */
+function registerIndependentMemorySlashCommand(memoryUI) {
+  try {
+    const context = getContext();
+    const { SlashCommandParser, SlashCommand } = context;
+    if (!SlashCommandParser || !SlashCommand) {
+      return;
+    }
+
+    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+      name: 'memindep',
+      callback: async () => {
+        await memoryUI.showSummaryHistoryPopup();
+        return '';
+      },
+      helpString: tSummary('memindepHelp'),
+    }));
+  } catch (error) {
+    console.warn('Summary Helper: 註冊 /memindep 指令失敗:', error);
+  }
+}
+
+/**
+ * 將記憶庫目前注入內容的合成群組併入 chat[messageId].extra.worldInfoViewer，
+ * 讓第三方「世界書觸發查閱器」擴充也能檢視記憶庫條目（不會真的寫入世界資訊掃描）。
+ * 注意：此整合依賴於第三方擴充未公開的內部資料形狀，屬於尽力而為的最佳化整合。
+ */
+function mergeMemoryBankViewerGroup(chatMessage, group) {
+  if (!chatMessage || !group) {
+    return;
+  }
+
+  if (!chatMessage.extra) {
+    chatMessage.extra = {};
+  }
+
+  const existing = Array.isArray(chatMessage.extra.worldInfoViewer) ? chatMessage.extra.worldInfoViewer : [];
+  const matchIndex = existing.findIndex(existingGroup => existingGroup?.position === group.position);
+
+  if (matchIndex === -1) {
+    chatMessage.extra.worldInfoViewer = [...existing, group];
+    return;
+  }
+
+  const merged = existing.slice();
+  merged[matchIndex] = {
+    ...merged[matchIndex],
+    entries: [...(merged[matchIndex].entries || []), ...group.entries],
+  };
+  chatMessage.extra.worldInfoViewer = merged;
+}
+
+function registerMemoryBankViewerHook(independentMemoryService) {
+  const handler = (messageId) => {
+    try {
+      const group = independentMemoryService.consumeViewerGroup();
+      if (!group) {
+        return;
+      }
+
+      // 只有安裝了支援該查閱器的擴充（例如 worldInfoSuite）時才附加資料，避免徒增不需要的聊天資料。
+      if (!extension_settings?.worldInfoSuite) {
+        return;
+      }
+
+      const message = chat?.[messageId];
+      if (!message || message.is_user) {
+        return;
+      }
+
+      mergeMemoryBankViewerGroup(message, group);
+    } catch (error) {
+      console.warn('Summary Helper: 併入世界書查閱器資料失敗:', error);
+    }
+  };
+
+  if (typeof eventSource.makeLast === 'function') {
+    eventSource.makeLast(event_types.MESSAGE_RECEIVED, handler);
+  } else {
+    eventSource.on(event_types.MESSAGE_RECEIVED, handler);
+  }
 }
 
 const DEFAULT_SETTINGS = {
@@ -133,9 +263,6 @@ function normalizeSettings(savedSettings = {}) {
     mapLegacyDetailLevelToWordCount(normalized.memory.detailLevel),
   );
   normalized.memory.summaryLanguage = normalizeSummaryLanguage(normalized.memory.summaryLanguage);
-  normalized.memory.summaryHistoryDisplayOrder = normalizeSummaryHistoryDisplayOrder(
-    normalized.memory.summaryHistoryDisplayOrder,
-  );
 
   if (normalized.memory.includePastSummaries === undefined) {
     normalized.memory.includePastSummaries = true;
@@ -157,6 +284,7 @@ function normalizeSettings(savedSettings = {}) {
   normalized.memory.worldBookPreventRecursion = !!normalized.memory.worldBookPreventRecursion;
 
   normalized.memory.summaryFormat = sanitizeSummaryFormat(normalized.memory.summaryFormat);
+  normalizeMemoryIndependentMemorySettings(normalized.memory);
 
   return normalized;
 }
@@ -176,6 +304,9 @@ jQuery(async () => {
     $('#summarize_enhanced_master_enabled').prop('checked', settings.master_enabled);
     $('#summarize_enhanced_master_enabled').on('change', function () {
       settings.master_enabled = $(this).prop('checked');
+      if (!settings.master_enabled) {
+        independentMemoryServiceInstance?.clearAllPrompts();
+      }
       persistSettings();
     });
 
@@ -189,8 +320,28 @@ jQuery(async () => {
       event_types,
     });
 
-    const ui = new MemoryUI({
+    let ui = null;
+
+    const independentMemoryService = new IndependentMemoryService({
+      getContext,
       memoryService,
+      getRequestHeaders,
+      settings,
+      eventBus,
+      entryStore: {
+        getEntries: () => ui?.getSummaryHistory() ?? [],
+        saveEntries: (entries) => ui?.saveSummaryHistory(entries) ?? entries,
+      },
+    });
+    independentMemoryServiceInstance = independentMemoryService;
+    independentMemoryService.installVectorQueryPiggyback();
+
+    await registerIndependentMemoryMacro(independentMemoryService);
+    registerMemoryBankViewerHook(independentMemoryService);
+
+    ui = new MemoryUI({
+      memoryService,
+      independentMemoryService,
       toastr,
       eventBus,
       getContext,
@@ -200,6 +351,8 @@ jQuery(async () => {
       event_types,
       refreshSwipeButtons,
     });
+
+    registerIndependentMemorySlashCommand(ui);
 
     await ui.init();
 
@@ -303,7 +456,7 @@ function updateHiddenMessageCounter() {
   const hiddenCount = hiddenMessages.length;
   const totalCount = getMessagesFromCurrentChat().length;
 
-  $('#summarize_enhanced_hidden_message_count').text(`隱藏訊息: ${hiddenCount}`);
+  $('#summarize_enhanced_hidden_message_count').text(tSummary('hiddenMessageCountText', { count: hiddenCount }));
   $('#summarize_enhanced_manage_view_range').prop('disabled', totalCount === 0);
   $('#summarize_enhanced_manage_hide_range').prop('disabled', totalCount === 0);
   $('#summarize_enhanced_manage_show_range').prop('disabled', hiddenCount === 0);
@@ -483,7 +636,7 @@ function normalizeRegexFlags(flags = '') {
 function buildRegexFromPattern(pattern) {
   const normalizedPattern = normalizeMessageExclusionPattern(pattern);
   if (!normalizedPattern) {
-    throw new Error('REGEX 不可為空');
+    throw new Error(tSummary('exclusionEmptyRegex'));
   }
 
   const literalMatch = normalizedPattern.match(/^\/([\s\S]*)\/([a-z]*)$/i);
@@ -503,9 +656,9 @@ function upsertMessageExclusionRule(pattern, options = {}) {
   }
 
   const {
-    successMessage = '已新增 REGEX 排除規則',
-    duplicateMessage = '此規則已存在，已自動啟用',
-    invalidMessage = 'REGEX 格式錯誤',
+    successMessage = tSummary('exclusionAdded'),
+    duplicateMessage = tSummary('exclusionDuplicate'),
+    invalidMessage = tSummary('exclusionInvalid'),
   } = options;
 
   try {
@@ -553,7 +706,7 @@ function renderMessageExclusionRules() {
   $container.empty();
 
   if (rules.length === 0) {
-    $container.html('<small class="summarize-enhanced-message-exclusion-empty">尚未新增 REGEX 規則</small>');
+    $container.empty().append($('<small class="summarize-enhanced-message-exclusion-empty"></small>').text(tSummary('exclusionNone')));
     return;
   }
 
@@ -566,11 +719,10 @@ function renderMessageExclusionRules() {
     const $pattern = $('<span class="summarize-enhanced-message-exclusion-pattern"></span>').text(rule.pattern);
     const $removeButton = $(`
       <button type="button"
-              class="menu_button menu_button_icon summarize-button-compact-sm summarize-enhanced-message-exclusion-remove"
-              title="移除此規則">
+              class="menu_button menu_button_icon summarize-button-compact-sm summarize-enhanced-message-exclusion-remove">
         <i class="fa-solid fa-xmark"></i>
       </button>
-    `).attr('data-rule-id', rule.id);
+    `).attr({ 'data-rule-id': rule.id, title: tSummary('exclusionRemoveTitle') });
 
     $label.append($checkbox, $pattern);
     $item.append($label, $removeButton);
@@ -592,10 +744,10 @@ function initMessageExclusionUI() {
   $('#summarize_enhanced_add_exclusion_rule').off('click').on('click', async () => {
     const { callGenericPopup, POPUP_TYPE } = await import('../../../popup.js');
     const input = await callGenericPopup(
-      '<div style="margin-bottom: 8px;">請輸入要排除的 REGEX（可用 /pattern/flags 或純 pattern，支援貼上「每行一條」與 - 清單格式）</div>',
+      $('<div style="margin-bottom: 8px;"></div>').text(tSummary('exclusionPromptHtml')),
       POPUP_TYPE.INPUT,
       '',
-      { okButton: '新增', cancelButton: '取消', rows: 6 },
+      { okButton: tSummary('popupAddButton'), cancelButton: tSummary('popupCancelButton'), rows: 6 },
     );
 
     if (input === null || input === undefined) {
@@ -604,7 +756,7 @@ function initMessageExclusionUI() {
 
     const patterns = splitMessageExclusionPatterns(String(input), { allowListSplit: true });
     if (patterns.length === 0) {
-      toastr.warning('請先輸入至少一條 REGEX 規則');
+      toastr.warning(tSummary('exclusionEnterFirst'));
       return;
     }
 
@@ -634,20 +786,20 @@ function initMessageExclusionUI() {
     }
 
     if (addedCount > 0) {
-      toastr.success(`已新增 ${addedCount} 條 REGEX 排除規則`);
+      toastr.success(tSummary('exclusionAddedCount', { count: addedCount }));
     }
     if (duplicateCount > 0) {
-      toastr.info(`已有 ${duplicateCount} 條規則，已自動啟用`);
+      toastr.info(tSummary('exclusionDuplicateCount', { count: duplicateCount }));
     }
     if (invalidCount > 0) {
-      toastr.error(`${invalidCount} 條規則格式錯誤，請檢查語法`);
+      toastr.error(tSummary('exclusionInvalidCount', { count: invalidCount }));
     }
   });
 
   $('#summarize_enhanced_add_codeblock_exclusion').off('click').on('click', () => {
     addMessageExclusionRule(DEFAULT_CODE_BLOCK_EXCLUSION_REGEX, {
-      successMessage: '已新增 code block 排除規則',
-      duplicateMessage: 'code block 排除規則已存在，已自動啟用',
+      successMessage: tSummary('codeblockExclusionAdded'),
+      duplicateMessage: tSummary('codeblockExclusionDuplicate'),
     });
   });
 
@@ -686,7 +838,7 @@ function initMessageExclusionUI() {
       rules.splice(targetIndex, 1);
       saveSettings();
       renderMessageExclusionRules();
-      toastr.info('已移除 REGEX 規則');
+      toastr.info(tSummary('exclusionRemoved'));
     });
 
   renderMessageExclusionRules();
@@ -717,7 +869,7 @@ async function toggleRangeHiddenState(unhide = false) {
   try {
     const { hideChatMessageRange } = await import('../../../chats.js');
     if (typeof hideChatMessageRange !== 'function') {
-      throw new Error('目前版本不支援範圍隱藏 API');
+      throw new Error(tSummary('rangeHideUnsupported'));
     }
 
     await hideChatMessageRange(range.startIndex, range.endIndex, unhide);
@@ -729,7 +881,7 @@ async function toggleRangeHiddenState(unhide = false) {
     }));
   } catch (error) {
     const actionLabel = unhide ? tSummary('rangeActionShow') : tSummary('rangeActionHide');
-    toastr.error(`範圍${actionLabel}失敗: ${error.message}`);
+    toastr.error(tSummary('rangeActionFailed', { action: actionLabel, message: error.message }));
   }
 
   updateHiddenMessageCounter();

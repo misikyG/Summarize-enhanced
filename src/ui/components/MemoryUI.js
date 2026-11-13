@@ -12,10 +12,17 @@ import { extractTagContent } from '../../utils/tagExtractor.js';
 import { applyRegexExclusionRules } from '../../utils/contentFilter.js';
 import { copyTextToClipboard } from '../../utils/clipboard.js';
 import {
+    COMPRESS_CONTENT_MACRO_KEY,
+    buildCompressContent,
+    composeCompressPrompt,
+    mergeFloorRanges,
+    pruneItemsForBranch,
+    sortItemsByOrder,
+} from '../../utils/summaryBinding.js';
+import {
     createDefaultMemorySettings,
     mapLegacyDetailLevelToWordCount,
     normalizePastSummariesLimit,
-    normalizeSummaryHistoryDisplayOrder,
     normalizeSummaryLanguage,
     normalizeSummaryWordCount,
     normalizeWorldBookInsertionDepth,
@@ -23,7 +30,25 @@ import {
     normalizeWorldBookInsertionRole,
     sanitizeSummaryFormat,
 } from '../../core/memory/memoryDefaults.js';
-import { getSummaryLanguageOptions, tSummary } from '../i18n/summaryI18n.js';
+import {
+    INDEPENDENT_MEMORY_MODE,
+    INDEPENDENT_MEMORY_POSITION,
+    createDefaultIndependentMemorySettings,
+    normalizeIndependentMemorySettings,
+    normalizeIndependentMemoryMode,
+    normalizeIndependentMemoryPosition,
+    normalizeIndependentMemoryRole,
+    normalizeIndependentMemoryDepth,
+    normalizeIndependentMemoryPrefix,
+    normalizeCompressPrompt,
+    DEFAULT_COMPRESS_PROMPT,
+    normalizeMemoryBankListDisplayLimit,
+    MEMORY_BANK_SORT_FIELD,
+    MEMORY_BANK_SORT_DIRECTION,
+    parseKeywordsInput,
+    formatKeywordsForInput,
+} from '../../core/memory/independentMemoryDefaults.js';
+import { getSummaryLanguageOptions, getSummaryUiLocale, tSummary, applyDomI18n } from '../i18n/summaryI18n.js';
 
 const defaultMemorySettings = createDefaultMemorySettings();
 const MAX_SCOPED_CACHE_ITEMS = 120;
@@ -38,19 +63,30 @@ function toLengthHint(wordCount) {
     return String(normalized);
 }
 
+// 注意：不可寫成 Number.isFinite(Number(value))，Number(null) 會變成 0（仍是有限數字），
+// 導致刻意設為 null 的欄位（如 vectorHash/displayOrder）在下一次正規化時被誤轉成 0。
+function toFiniteNumber(value, fallback = null) {
+    return Number.isFinite(value) ? value : fallback;
+}
+
 const CHAT_META_REFERENCE_WORLD_BOOK_KEY = 'referenceWorldBookSelection';
 const CHAT_META_SPECIFIED_WORLD_BOOK_KEY = 'specifiedWorldBookSelection';
 const CHAT_META_SUMMARY_HISTORY_KEY = 'summaryHistory';
 const CHAT_META_LAST_SUMMARIZED_FLOOR_KEY = 'lastSummarizedFloor';
+const CHAT_META_SUMMARY_ORDER_MIGRATED_KEY = 'summaryHistoryOrderMigrated';
+const CHAT_META_BRANCH_BINDING_KEY = 'branchBindingApplied';
 const SCOPED_WORLD_BOOK_SETTINGS_CACHE_KEY = 'scopedWorldBookSettingsByChat';
 const SCOPED_REFERENCE_WORLD_BOOK_SETTINGS_CACHE_KEY = 'scopedReferenceWorldBookSettingsByChat';
 const SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY = 'scopedSpecifiedWorldBookByChat';
 const SCOPED_SUMMARY_HISTORY_CACHE_KEY = 'scopedSummaryHistoryByChat';
 const SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY = 'scopedLastSummarizedFloorByChat';
+const SCOPED_SUMMARY_ORDER_MIGRATED_CACHE_KEY = 'scopedSummaryHistoryOrderMigratedByChat';
+
 
 export class MemoryUI {
     constructor(dependencies = {}) {
         this.memoryService = dependencies.memoryService;
+        this.independentMemoryService = dependencies.independentMemoryService;
         this.toastr = dependencies.toastr;
         this.eventBus = dependencies.eventBus;
         this.getContext = dependencies.getContext;
@@ -82,6 +118,7 @@ export class MemoryUI {
         this.initialized = true;
 
         this.migrateLegacyMemorySettings();
+        this.migrateLegacyIndependentMemoryEntries();
         this.applyLocalizedStaticTexts();
         this.cleanupStaleScopedWorldBookSettingsCache();
         await this.loadApiConfig();
@@ -114,10 +151,6 @@ export class MemoryUI {
         memory.pastSummariesLimit = normalizePastSummariesLimit(
             memory.pastSummariesLimit,
             defaultMemorySettings.pastSummariesLimit,
-        );
-        memory.summaryHistoryDisplayOrder = normalizeSummaryHistoryDisplayOrder(
-            memory.summaryHistoryDisplayOrder,
-            defaultMemorySettings.summaryHistoryDisplayOrder,
         );
         memory.worldBookInsertionPosition = normalizeWorldBookInsertionPosition(
             memory.worldBookInsertionPosition,
@@ -166,9 +199,110 @@ export class MemoryUI {
         if (!memory.scopedLastSummarizedFloorByChat || typeof memory.scopedLastSummarizedFloorByChat !== 'object' || Array.isArray(memory.scopedLastSummarizedFloorByChat)) {
             memory.scopedLastSummarizedFloorByChat = {};
         }
+
+        if (!memory.independentMemory || typeof memory.independentMemory !== 'object' || Array.isArray(memory.independentMemory)) {
+            memory.independentMemory = createDefaultIndependentMemorySettings();
+        } else {
+            memory.independentMemory = normalizeIndependentMemorySettings(memory.independentMemory);
+        }
+    }
+
+    getMemoryBankConfig() {
+        if (!this.settings.memory || typeof this.settings.memory !== 'object') {
+            this.settings.memory = createDefaultMemorySettings();
+        }
+        if (!this.settings.memory.independentMemory || typeof this.settings.memory.independentMemory !== 'object') {
+            this.settings.memory.independentMemory = createDefaultIndependentMemorySettings();
+        }
+        return this.settings.memory.independentMemory;
+    }
+
+    persistMemoryBankConfig() {
+        const context = this.getContext ? this.getContext() : getContext();
+        if (context?.extensionSettings?.summarize_enhanced?.memory) {
+            context.extensionSettings.summarize_enhanced.memory.independentMemory = JSON.parse(JSON.stringify(this.getMemoryBankConfig()));
+        }
+        this.saveSettingsDebounced?.();
+    }
+
+    /** 依「建立條目規則」select 的深度欄位是否顯示（僅注入位置為 depth 時顯示）。 */
+    updateMemoryBankDepthVisibility() {
+        const positionRaw = String($('#memory_bank_position').val() || INDEPENDENT_MEMORY_POSITION.AFTER_MAIN);
+        $('#memory_bank_depth_settings').toggle(positionRaw.startsWith(INDEPENDENT_MEMORY_POSITION.DEPTH));
+    }
+
+    /** 將「啟用記憶庫注入」與「建立條目規則」設定載入設定面板表單。 */
+    loadMemoryBankConfigIntoForm() {
+        const cfg = this.getMemoryBankConfig();
+        const positionValue = cfg.position === INDEPENDENT_MEMORY_POSITION.DEPTH
+            ? `${INDEPENDENT_MEMORY_POSITION.DEPTH}:${cfg.role}`
+            : cfg.position;
+
+        $('#memory_indep_auto_add').prop('checked', !!cfg.enabled);
+        $('#memory_bank_position').val(positionValue);
+        $('#memory_bank_depth').val(cfg.depth);
+        $('#memory_bank_prefix').val(cfg.prefix || '');
+        $('#memory_compress_prompt').val(normalizeCompressPrompt(cfg.compressPrompt));
+        $('#memory_bank_create_primary_keyword').prop('checked', !!cfg.createPrimaryKeyword);
+        $('#memory_bank_primary_keyword').val(cfg.primaryKeyword || '');
+        $('#memory_bank_entry_state').val(cfg.entryState || INDEPENDENT_MEMORY_MODE.CONSTANT);
+        $('#memory_bank_entry_rule_settings').toggle(!!cfg.enabled);
+        $('#memory_bank_prefix_details').toggle(!!cfg.enabled);
+        this.updateMemoryBankDepthVisibility();
+    }
+
+    /**
+     * 舊版「獨立記憶庫」將條目獨立儲存於 chat_metadata.independentMemoryEntries，
+     * 現已與「過往總結」合併為同一份 summaryHistory；此處做一次性搬移，避免舊測試資料遺失。
+     */
+    migrateLegacyIndependentMemoryEntries() {
+        const legacyRaw = chat_metadata?.extensions?.summarize_enhanced?.independentMemoryEntries;
+        if (legacyRaw === undefined) {
+            return;
+        }
+
+        if (!Array.isArray(legacyRaw) || legacyRaw.length === 0) {
+            this.removeFromChatMetadata('independentMemoryEntries');
+            this.queueChatMetadataPersist();
+            return;
+        }
+
+        try {
+            const history = this.getSummaryHistory();
+            const maxOrder = history.reduce((max, item) => Math.max(max, item.order || 0), 0);
+            const now = Date.now();
+
+            const migratedItems = legacyRaw.map((legacyEntry, index) => ({
+                id: `migrated_${now}_${index}_${Math.random().toString(36).slice(2, 6)}`,
+                text: String(legacyEntry?.content || '').trim() || ' ',
+                floorRange: Number.isInteger(legacyEntry?.floorRange?.start) && Number.isInteger(legacyEntry?.floorRange?.end)
+                    ? { start: legacyEntry.floorRange.start, end: legacyEntry.floorRange.end }
+                    : null,
+                included: legacyEntry?.enabled !== false,
+                bankEnabled: legacyEntry?.enabled !== false,
+                mode: normalizeIndependentMemoryMode(legacyEntry?.mode),
+                keywords: Array.isArray(legacyEntry?.keywords) ? legacyEntry.keywords.map(k => String(k || '').trim()).filter(Boolean) : [],
+                caseSensitive: !!legacyEntry?.caseSensitive,
+                matchWholeWords: !!legacyEntry?.matchWholeWords,
+                vectorHash: null,
+                order: maxOrder + index + 1,
+                triggerChance: 100,
+                displayOrder: null,
+                collapsed: false,
+                createdAt: toFiniteNumber(legacyEntry?.createdAt, now + index),
+                updatedAt: toFiniteNumber(legacyEntry?.updatedAt, now + index),
+            }));
+
+            this.saveSummaryHistory([...history, ...migratedItems]);
+            this.removeFromChatMetadata('independentMemoryEntries');
+            this.queueChatMetadataPersist();
+        } catch (error) {
+            console.warn('[MemoryUI] 搬移舊版獨立記憶庫條目失敗:', error);
+        }
     }
 
     applyLocalizedStaticTexts() {
+        applyDomI18n(document);
         $('#memory_available_macros_title').text(tSummary('macrosTitle'));
         $('#memory_macro_chat_messages').text(tSummary('macroChatMessages'));
         $('#memory_macro_persona').text(tSummary('macroPersona'));
@@ -178,6 +312,7 @@ export class MemoryUI {
         $('#memory_macro_length').text(tSummary('macroLength'));
         $('#memory_macro_language').text(tSummary('macroLanguage'));
         $('#memory_macro_if_hint').text(tSummary('macroIfHint'));
+        $('#memory_macro_independent_memory').text(tSummary('macroIndependentMemory'));
         $('#memory_summary_language_label').text(tSummary('summaryLanguageLabel'));
         $('#memory_summary_language_hint').text(tSummary('summaryLanguageHint'));
         this.renderSummaryLanguageOptions();
@@ -223,6 +358,8 @@ export class MemoryUI {
         const autoSummarizeHandler = () => this.checkAutoSummarize();
         const chatChangedHandler = () => {
             this.invalidatePendingChatMetadataPersist();
+            this.migrateLegacyIndependentMemoryEntries();
+            this.adoptBranchSummaryHistory();
             this.updateChatFloorCount();
             this.updateAutoSummarizeStatus();
             this.updateSummaryHistoryCounter();
@@ -234,12 +371,18 @@ export class MemoryUI {
             this.invalidatePendingChatMetadataPersist();
             this.handleChatDeleted(chatId);
         };
+        const chatCreatedHandler = () => {
+            this.resetInheritedBranchState().catch(error => {
+                console.error('[MemoryUI] 重設分支聊天暫存狀態失敗:', error);
+            });
+        };
 
         const bindings = [
             [this.event_types.MESSAGE_RECEIVED, autoSummarizeHandler],
             [this.event_types.MESSAGE_SENT, autoSummarizeHandler],
             [this.event_types.MESSAGE_SWIPED, autoSummarizeHandler],
             [this.event_types.CHAT_CHANGED, chatChangedHandler],
+            [this.event_types.CHAT_CREATED, chatCreatedHandler],
             [this.event_types.CHAT_DELETED, chatDeletedHandler],
         ];
 
@@ -342,7 +485,7 @@ export class MemoryUI {
         }
 
         this.metadataPersistPromise = this.metadataPersistPromise
-            .catch(() => {})
+            .catch(() => { })
             .then(async () => {
                 if (generation !== this.metadataPersistGeneration) {
                     return;
@@ -415,6 +558,80 @@ export class MemoryUI {
         this.queueChatMetadataPersist();
     }
 
+    isSummaryHistoryOrderMigrated() {
+        return !!(
+            this.getScopedChatStateValue(SCOPED_SUMMARY_ORDER_MIGRATED_CACHE_KEY)
+            || this.getFromChatMetadata(CHAT_META_SUMMARY_ORDER_MIGRATED_KEY)
+        );
+    }
+
+    markSummaryHistoryOrderMigrated() {
+        this.setScopedChatStateValue(SCOPED_SUMMARY_ORDER_MIGRATED_CACHE_KEY, true);
+        this.saveToChatMetadata(CHAT_META_SUMMARY_ORDER_MIGRATED_KEY, true);
+        this.queueChatMetadataPersist();
+    }
+
+    /**
+     * 防止舊資料的「順序」因新制度而顯得雜亂：第一次開啟記憶庫功能時，若多數條目仍停留在預設順序值（代表使用者從未手動調整過），
+     * 則依樓層範圍（訊息序號）由小到大重新編號順序，樓層越低（越早）優先權越高；沒有樓層範圍的條目（如手動新增的記憶庫條目）排在最後。
+     * 僅執行一次（以每聊天旗標記錄），且僅在偵測到「未經調整的舊資料」時才會改動順序，避免覆蓋使用者已手動設定的順序。
+     */
+    maybeMigrateLegacySummaryHistoryOrder() {
+        if (this.isSummaryHistoryOrderMigrated()) {
+            return;
+        }
+
+        const history = this.getSummaryHistory();
+        this.markSummaryHistoryOrderMigrated();
+
+        if (history.length < 2) {
+            return;
+        }
+
+        const defaultOrderCount = history.filter(item => Number(item.order) === 100).length;
+        if (defaultOrderCount < 2) {
+            return;
+        }
+
+        const sorted = history.slice().sort((a, b) => {
+            const aFloor = Number.isInteger(a?.floorRange?.start) ? a.floorRange.start : Number.POSITIVE_INFINITY;
+            const bFloor = Number.isInteger(b?.floorRange?.start) ? b.floorRange.start : Number.POSITIVE_INFINITY;
+            if (aFloor !== bFloor) {
+                return aFloor - bFloor;
+            }
+            return (a.createdAt || 0) - (b.createdAt || 0);
+        });
+
+        sorted.forEach((item, index) => { item.order = 100 + index; });
+        this.saveSummaryHistory(sorted);
+    }
+
+    async resetInheritedBranchState() {
+        const extensionMetadata = chat_metadata?.extensions?.summarize_enhanced;
+        if (!extensionMetadata || typeof extensionMetadata !== 'object') {
+            return;
+        }
+
+        const inheritedKeys = [
+            CHAT_META_SUMMARY_HISTORY_KEY,
+            CHAT_META_SPECIFIED_WORLD_BOOK_KEY,
+            CHAT_META_LAST_SUMMARIZED_FLOOR_KEY,
+        ];
+        const hasInheritedState = inheritedKeys.some(key => Object.prototype.hasOwnProperty.call(extensionMetadata, key));
+        if (!hasInheritedState) {
+            return;
+        }
+
+        this.removeCurrentScopedSummaryHistory();
+        this.removeCurrentScopedSpecifiedWorldBookSelection();
+        this.clearLastSummarizedFloor();
+        await this.metadataPersistPromise;
+
+        await this.applyChatScopedWorldBookSettings();
+        this.updateAutoSummarizeStatus();
+        this.updateSummaryHistoryCounter();
+    }
+
     getScopedChatStateCache(cacheKey) {
         if (!this.settings?.memory || typeof this.settings.memory !== 'object') {
             this.settings.memory = createDefaultMemorySettings();
@@ -466,27 +683,45 @@ export class MemoryUI {
 
     normalizeSummaryHistoryItem(item = {}, fallbackId = '') {
         const text = String(item?.text || '').trim();
-        if (!text) {
+        // 過往總結勾選（included）與記憶庫注入（bankEnabled）為同一個狀態
+        const included = item?.included !== false;
+        if (!text && !included) {
             return null;
         }
 
         const normalizedText = text.length > SUMMARY_HISTORY_TEXT_MAX_LENGTH
             ? text.slice(0, SUMMARY_HISTORY_TEXT_MAX_LENGTH)
             : text;
+        const displayName = String(item?.displayName || '').trim().slice(0, 60);
 
         const range = item?.floorRange;
         const hasValidRange = Number.isInteger(range?.start) && Number.isInteger(range?.end);
         const now = Date.now();
-        const createdAt = Number(item?.createdAt);
-        const updatedAt = Number(item?.updatedAt);
+        const createdAt = toFiniteNumber(item?.createdAt, now);
+        const updatedAt = toFiniteNumber(item?.updatedAt, createdAt);
 
         return {
             id: String(item?.id || fallbackId || `summary_${now}_${Math.random().toString(36).slice(2, 8)}`),
             text: normalizedText,
+            displayName,
             floorRange: hasValidRange ? { start: range.start, end: range.end } : null,
-            included: item?.included !== false,
-            createdAt: Number.isFinite(createdAt) ? createdAt : now,
-            updatedAt: Number.isFinite(updatedAt) ? updatedAt : (Number.isFinite(createdAt) ? createdAt : now),
+            included,
+            bankEnabled: included,
+            mode: normalizeIndependentMemoryMode(item?.mode),
+            keywords: Array.isArray(item?.keywords)
+                ? item.keywords.map(keyword => String(keyword || '').trim()).filter(Boolean)
+                : [],
+            caseSensitive: !!item?.caseSensitive,
+            matchWholeWords: !!item?.matchWholeWords,
+            vectorHash: toFiniteNumber(item?.vectorHash, null),
+            order: toFiniteNumber(item?.order, 100),
+            triggerChance: Math.min(100, Math.max(0, toFiniteNumber(item?.triggerChance, 100))),
+            // 手動拖曳排序的視覺順序（僅影響彈窗顯示，優先於排序按鈕，永不影響 order 注入順位），null 表示尚未手動排序過
+            displayOrder: toFiniteNumber(item?.displayOrder, null),
+            // 條目收合狀態（純視覺，即時持久化，避免重開後全部展開）
+            collapsed: !!item?.collapsed,
+            createdAt,
+            updatedAt,
         };
     }
 
@@ -537,7 +772,49 @@ export class MemoryUI {
                 return false;
             }
 
+            if (String(leftItem.displayName || '') !== String(rightItem.displayName || '')) {
+                return false;
+            }
+
             if ((leftItem.included !== false) !== (rightItem.included !== false)) {
+                return false;
+            }
+
+            if (!!leftItem.bankEnabled !== !!rightItem.bankEnabled) {
+                return false;
+            }
+
+            if (String(leftItem.mode || '') !== String(rightItem.mode || '')) {
+                return false;
+            }
+
+            if (JSON.stringify(leftItem.keywords || []) !== JSON.stringify(rightItem.keywords || [])) {
+                return false;
+            }
+
+            if (!!leftItem.caseSensitive !== !!rightItem.caseSensitive || !!leftItem.matchWholeWords !== !!rightItem.matchWholeWords) {
+                return false;
+            }
+
+            if (Number(leftItem.vectorHash || 0) !== Number(rightItem.vectorHash || 0)) {
+                return false;
+            }
+
+            if (Number(leftItem.order || 0) !== Number(rightItem.order || 0)) {
+                return false;
+            }
+
+            if (Number(leftItem.triggerChance ?? 100) !== Number(rightItem.triggerChance ?? 100)) {
+                return false;
+            }
+
+            const leftDisplayOrder = Number.isFinite(leftItem.displayOrder) ? leftItem.displayOrder : null;
+            const rightDisplayOrder = Number.isFinite(rightItem.displayOrder) ? rightItem.displayOrder : null;
+            if (leftDisplayOrder !== rightDisplayOrder) {
+                return false;
+            }
+
+            if (!!leftItem.collapsed !== !!rightItem.collapsed) {
                 return false;
             }
 
@@ -603,7 +880,7 @@ export class MemoryUI {
     addSummaryHistoryItem(summaryText, floorRange = null) {
         const text = String(summaryText || '').trim();
         if (!text) {
-            return;
+            return null;
         }
 
         const now = Date.now();
@@ -612,15 +889,102 @@ export class MemoryUI {
             : null;
 
         const history = this.getSummaryHistory();
+        const maxOrder = history.reduce((max, item) => Math.max(max, item.order || 0), 0);
+        const newItemId = `summary_${now}_${Math.random().toString(36).slice(2, 8)}`;
         history.push({
-            id: `summary_${now}_${Math.random().toString(36).slice(2, 8)}`,
+            id: newItemId,
             text,
             floorRange: normalizedFloorRange,
             included: true,
+            bankEnabled: true,
+            mode: INDEPENDENT_MEMORY_MODE.CONSTANT,
+            keywords: [],
+            caseSensitive: false,
+            matchWholeWords: false,
+            vectorHash: null,
+            order: maxOrder + 1,
+            triggerChance: 100,
+            displayOrder: null,
+            collapsed: false,
             createdAt: now,
             updatedAt: now,
         });
 
+        const saved = this.saveSummaryHistory(history);
+        return saved.find(item => item.id === newItemId) || null;
+    }
+
+    /**
+     * 新增一筆記憶庫專用條目（無樓層範圍，預設同時納入過往總結參考與記憶庫注入）。
+     */
+    addMemoryBankEntry(content = '') {
+        const now = Date.now();
+        const history = this.getSummaryHistory();
+        const maxOrder = history.reduce((max, item) => Math.max(max, item.order || 0), 0);
+        const newItemId = `membank_${now}_${Math.random().toString(36).slice(2, 8)}`;
+
+        history.push({
+            id: newItemId,
+            text: String(content || '').trim(),
+            floorRange: null,
+            included: true,
+            bankEnabled: true,
+            mode: INDEPENDENT_MEMORY_MODE.CONSTANT,
+            keywords: [],
+            caseSensitive: false,
+            matchWholeWords: false,
+            vectorHash: null,
+            order: maxOrder + 1,
+            triggerChance: 100,
+            displayOrder: null,
+            collapsed: false,
+            createdAt: now,
+            updatedAt: now,
+        });
+
+        const saved = this.saveSummaryHistory(history);
+        return saved.find(item => item.id === newItemId) || null;
+    }
+
+    /**
+     * 依「建立條目規則」解析主要關鍵字（支援 {{entry_name}} 巨集，留空則回退為樓層範圍名稱）。
+     */
+    resolveMemoryBankPrimaryKeywords(customKeyword, fallbackKeyword) {
+        const value = String(customKeyword || '').trim();
+        if (!value) {
+            return [fallbackKeyword];
+        }
+
+        const parsed = value.replace(/{{\s*entry_name\s*}}/gi, fallbackKeyword);
+        const parts = parseKeywordsInput(parsed);
+        return parts.length > 0 ? parts : [fallbackKeyword];
+    }
+
+    /**
+     * 總結完成後，若已啟用「啟用記憶庫注入」，將剛建立的過往總結條目依「建立條目規則」標記為記憶庫啟用。
+     */
+    applyMemoryBankAutoAdd(createdItem) {
+        const config = this.getMemoryBankConfig();
+        if (!config.enabled || !createdItem?.id) {
+            return;
+        }
+
+        const history = this.getSummaryHistory();
+        const index = history.findIndex(item => item.id === createdItem.id);
+        if (index === -1) {
+            return;
+        }
+
+        const mode = normalizeIndependentMemoryMode(config.entryState, INDEPENDENT_MEMORY_MODE.CONSTANT);
+        const patch = { bankEnabled: true, mode, updatedAt: Date.now() };
+
+        if (config.createPrimaryKeyword) {
+            const fallbackKeyword = this.getSummaryHistoryFloorLabel(history[index]);
+            patch.keywords = this.resolveMemoryBankPrimaryKeywords(config.primaryKeyword, fallbackKeyword);
+        }
+
+        history[index] = { ...history[index], ...patch };
+        // 向量嵌入刻意延後到實際聊天時才進行（IndependentMemoryService 於查詢前會補同步），避免總結流程就觸發嵌入計費。
         this.saveSummaryHistory(history);
     }
 
@@ -637,75 +1001,13 @@ export class MemoryUI {
         );
     }
 
-    getSummaryHistoryDisplayOrder() {
-        return normalizeSummaryHistoryDisplayOrder(
-            this.settings?.memory?.summaryHistoryDisplayOrder,
-            defaultMemorySettings.summaryHistoryDisplayOrder,
-        );
-    }
-
-    setSummaryHistoryDisplayOrder(value) {
-        const normalized = normalizeSummaryHistoryDisplayOrder(
-            value,
-            defaultMemorySettings.summaryHistoryDisplayOrder,
-        );
-
-        if (!this.settings?.memory || typeof this.settings.memory !== 'object') {
-            this.settings.memory = createDefaultMemorySettings();
-        }
-
-        if (this.settings.memory.summaryHistoryDisplayOrder === normalized) {
-            return normalized;
-        }
-
-        this.settings.memory.summaryHistoryDisplayOrder = normalized;
-
-        const context = this.getContext ? this.getContext() : getContext();
-        if (context?.extensionSettings?.summarize_enhanced?.memory) {
-            context.extensionSettings.summarize_enhanced.memory.summaryHistoryDisplayOrder = normalized;
-        }
-
-        this.saveSettingsDebounced?.();
-        return normalized;
-    }
-
-    compareSummaryHistoryItemsForDisplay(
-        a = {},
-        b = {},
-        displayOrder = this.getSummaryHistoryDisplayOrder(),
-    ) {
-        const normalizedOrder = normalizeSummaryHistoryDisplayOrder(
-            displayOrder,
-            defaultMemorySettings.summaryHistoryDisplayOrder,
-        );
-        const isAscending = normalizedOrder === 'floor_asc';
-
-        const aStartFloor = Number.isInteger(a?.floorRange?.start) ? a.floorRange.start : null;
-        const bStartFloor = Number.isInteger(b?.floorRange?.start) ? b.floorRange.start : null;
-
-        if (Number.isInteger(aStartFloor) && Number.isInteger(bStartFloor) && aStartFloor !== bStartFloor) {
-            return isAscending
-                ? aStartFloor - bStartFloor
-                : bStartFloor - aStartFloor;
-        }
-
-        if (Number.isInteger(aStartFloor) && !Number.isInteger(bStartFloor)) {
-            return -1;
-        }
-
-        if (!Number.isInteger(aStartFloor) && Number.isInteger(bStartFloor)) {
-            return 1;
-        }
-
-        const aTimestamp = Number(a?.updatedAt ?? a?.createdAt ?? 0);
-        const bTimestamp = Number(b?.updatedAt ?? b?.createdAt ?? 0);
-        const normalizedA = Number.isFinite(aTimestamp) ? aTimestamp : 0;
-        const normalizedB = Number.isFinite(bTimestamp) ? bTimestamp : 0;
-
-        return normalizedB - normalizedA;
-    }
-
     comparePastSummaryItemsForMacro(a = {}, b = {}) {
+        const aOrder = Number.isFinite(Number(a?.order)) ? Number(a.order) : 100;
+        const bOrder = Number.isFinite(Number(b?.order)) ? Number(b.order) : 100;
+        if (aOrder !== bOrder) {
+            return aOrder - bOrder;
+        }
+
         const aStartFloor = Number.isInteger(a?.floorRange?.start) ? a.floorRange.start : null;
         const bStartFloor = Number.isInteger(b?.floorRange?.start) ? b.floorRange.start : null;
 
@@ -726,7 +1028,7 @@ export class MemoryUI {
         const normalizedA = Number.isFinite(aTimestamp) ? aTimestamp : 0;
         const normalizedB = Number.isFinite(bTimestamp) ? bTimestamp : 0;
 
-        return normalizedB - normalizedA;
+        return normalizedA - normalizedB;
     }
 
     getSelectedPastSummariesForMacro(items = null, limitOverride = null) {
@@ -743,7 +1045,8 @@ export class MemoryUI {
             return orderedItems;
         }
 
-        return orderedItems.slice(0, resolvedLimit);
+        // 依「順序」由小到大排列後取最後 N 則（順序數字最高者優先）
+        return orderedItems.slice(-resolvedLimit);
     }
 
     getSummaryHistoryFloorLabel(item = {}) {
@@ -772,8 +1075,13 @@ export class MemoryUI {
         const historyItems = this.getSummaryHistory();
         const resolvedCount = Number.isInteger(count) ? count : historyItems.length;
         const checkedCount = historyItems.filter(item => item.included !== false).length;
-        $('#memory_summary_history_count').text(`${tSummary('summaryHistoryCountLabel')}: ${resolvedCount} | ${tSummary('summaryHistoryCheckedLabel')}:${checkedCount}`);
-        $('#memory_view_summary_history').prop('disabled', resolvedCount === 0);
+        const counterText = `${tSummary('summaryHistoryCountLabel')}: ${resolvedCount} | ${tSummary('summaryHistoryCheckedLabel')}:${checkedCount}`;
+        $('#memory_summary_history_count').text(counterText);
+        $('#memory_indep_entry_count').text(counterText);
+    }
+
+    buildEmNote(key) {
+        return $('<small style="color: var(--SmartThemeEmColor);"></small>').text(tSummary(key));
     }
 
     formatTokenCountText(tokenCount) {
@@ -855,7 +1163,9 @@ export class MemoryUI {
         }
 
         const tokenCount = await this.countTokensWithCurrentTokenizer(String(item?.text || ''));
-        this.summaryHistoryTokenCountCache.set(cacheKey, tokenCount);
+        if (tokenCount !== null) {
+            this.summaryHistoryTokenCountCache.set(cacheKey, tokenCount);
+        }
         return tokenCount;
     }
 
@@ -866,161 +1176,353 @@ export class MemoryUI {
         }
 
         try {
-            return new Date(value).toLocaleString('zh-TW', { hour12: false });
+            const dateLocale = { 'zh-tw': 'zh-TW', 'zh-cn': 'zh-CN', ja: 'ja-JP' }[getSummaryUiLocale()] || 'en-US';
+            return new Date(value).toLocaleString(dateLocale, { hour12: false });
         } catch {
             return new Date(value).toISOString();
         }
     }
 
     async showSummaryHistoryPopup() {
+        this.maybeMigrateLegacySummaryHistoryOrder();
         let historyItems = this.getSummaryHistory();
         this.updateSummaryHistoryCounter(historyItems.length);
 
-        if (historyItems.length === 0) {
-            this.toastr?.info('本聊天尚無過往總結');
-            return;
-        }
-
         const template = $(`
             <div class="summarize-summary-history-popup">
-                <div class="summarize-summary-history-toolbar">
-                    <div class="summarize-summary-history-toolbar-main">
-                        <button type="button" class="menu_button menu_button_icon summarize-summary-history-toggle-select summarize-popup-compact-button">
-                            <i class="fa-solid fa-check-double"></i>
-                        </button>
-                        <button type="button" class="menu_button menu_button_icon summarize-summary-history-display-order summarize-popup-compact-button" title="">
-                            <i class="fa-solid fa-arrow-down-1-9"></i>
-                        </button>
-                        <div class="summarize-summary-history-top-select">
-                            <input type="number" min="1" step="1" inputmode="numeric" class="text_pole summarize-summary-history-top-count-input" />
-                            <button type="button" class="menu_button summarize-popup-compact-button summarize-summary-history-apply-top-count">套用</button>
+                <details class="summarize-summary-history-toolbar">
+                    <summary class="summarize-summary-history-toolbar-summary"><small class="summarize-summary-history-toolbar-title"></small></summary>
+                    <div class="summarize-summary-history-toolbar-content">
+                        <div class="summarize-summary-history-toolbar-row">
+                            <div class="summarize-summary-history-toolbar-left">
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-action-button summarize-summary-history-sort-time">
+                                    <i class="fa-solid fa-arrow-down-wide-short"></i>
+                                </button>
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-action-button summarize-summary-history-sort-order">
+                                    <i class="fa-solid fa-arrow-down-1-9"></i>
+                                </button>
+                                <div class="summarize-summary-history-list-limit-field">
+                                    <label><small data-i18n-text="listLatestLabel">列出最新</small></label>
+                                    <input type="number" min="1" step="1" inputmode="numeric" class="text_pole summarize-summary-history-list-limit-input" />
+                                    <small><span data-i18n-text="listLatestSuffix">則</span> <span class="summarize-summary-history-hint" data-i18n-text="listLatestHint">(僅影響記憶庫顯示，不影響注入)</span></small>
+                                </div>
+                            </div>
+                            <div class="summarize-summary-history-toolbar-right">
+                                <input type="text" class="text_pole summarize-summary-history-search-input" data-i18n-placeholder="searchKeywordPlaceholder" placeholder="查找關鍵字" />
+                            </div>
                         </div>
-                        <div class="summarize-summary-history-toolbar-actions">
-                            <button type="button" class="menu_button menu_button_icon summarize-summary-history-save-selected summarize-popup-compact-button">
-                                <i class="fa-solid fa-floppy-disk"></i>
-                                <span>儲存勾選</span>
-                            </button>
-                            <button type="button" class="menu_button menu_button_icon summarize-summary-history-delete-selected summarize-popup-compact-button">
-                                <i class="fa-solid fa-trash"></i>
-                                <span>刪除勾選</span>
-                            </button>
+                        <div class="summarize-summary-history-toolbar-row summarize-summary-history-toolbar-row-bottom">
+                            <div class="summarize-summary-history-toolbar-left">
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-add-entry summarize-popup-compact-button">
+                                    <i class="fa-solid fa-plus"></i>
+                                    <span data-i18n-text="newEntryLabel">新增條目</span>
+                                </button>
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-batch-toggle summarize-popup-compact-button">
+                                    <i class="fa-solid fa-list-check"></i>
+                                    <span><span data-i18n-text="batchOperationsLabel">批量操作</span><span class="summarize-summary-history-batch-count"></span></span>
+                                </button>
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-batch-select-all summarize-popup-compact-button" style="display: none;">
+                                    <i class="fa-solid fa-check-double"></i>
+                                </button>
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-collapse-selected summarize-popup-compact-button" style="display: none;">
+                                    <i class="fa-solid fa-compress"></i>
+                                    <span data-i18n-text="collapseSelectedLabel">收起</span>
+                                </button>
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-toggle-selected summarize-popup-compact-button" style="display: none;">
+                                    <i class="fa-solid fa-power-off"></i>
+                                    <span data-i18n-text="toggleSelectedLabel">開/關</span>
+                                </button>
+                                <select class="text_pole summarize-summary-history-batch-mode-select" style="display: none; width: auto;">
+                                    <option value="" selected data-i18n-text="changeStateOption">更改狀態</option>
+                                    <option value="constant" data-i18n-text="modeConstantOption">🔵 恆定</option>
+                                    <option value="keyword" data-i18n-text="modeKeywordOption">🟢 關鍵字</option>
+                                    <option value="vector" data-i18n-text="modeVectorOption">🔗 向量</option>
+                                </select>
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-copy-selected summarize-popup-compact-button" style="display: none;">
+                                    <i class="fa-solid fa-copy"></i>
+                                    <span data-i18n-text="copySelectedLabel">複製</span>
+                                </button>
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-compress-selected summarize-popup-compact-button" style="display: none;">
+                                    <i class="fa-solid fa-layer-group"></i>
+                                    <span data-i18n-text="compressSelectedLabel">壓縮總結</span>
+                                </button>
+                                <button type="button" class="menu_button menu_button_icon summarize-summary-history-delete-selected summarize-popup-compact-button" style="display: none;">
+                                    <i class="fa-solid fa-trash"></i>
+                                    <span data-i18n-text="deleteSelectedLabel">刪除</span>
+                                </button>
+                            </div>
                         </div>
                     </div>
-                    <div class="summarize-summary-history-summary"></div>
-                </div>
+                </details>
                 <div class="summarize-summary-history-list"></div>
             </div>
         `);
+        applyDomI18n(template[0]);
 
-        const $summary = template.find('.summarize-summary-history-summary');
+
+        const $toolbarTitle = template.find('.summarize-summary-history-toolbar-title');
+        const $sortTimeButton = template.find('.summarize-summary-history-sort-time');
+        const $sortOrderButton = template.find('.summarize-summary-history-sort-order');
+        const $listLimitInput = template.find('.summarize-summary-history-list-limit-input');
+        const $searchInput = template.find('.summarize-summary-history-search-input');
+        const $addEntryButton = template.find('.summarize-summary-history-add-entry');
         const $list = template.find('.summarize-summary-history-list');
-        const $toggleSelectButton = template.find('.summarize-summary-history-toggle-select');
-        const $toggleSelectButtonIcon = $toggleSelectButton.find('i');
-        const $displayOrderButton = template.find('.summarize-summary-history-display-order');
-        const $displayOrderButtonIcon = $displayOrderButton.find('i');
-        const $topCountInput = template.find('.summarize-summary-history-top-count-input');
-        const $applyTopCountButton = template.find('.summarize-summary-history-apply-top-count');
-        const $saveSelectedButton = template.find('.summarize-summary-history-save-selected');
+        const $batchToggleButton = template.find('.summarize-summary-history-batch-toggle');
+        const $batchCount = template.find('.summarize-summary-history-batch-count');
+        const $batchSelectAllButton = template.find('.summarize-summary-history-batch-select-all');
+        const $batchSelectAllIcon = $batchSelectAllButton.find('i');
+        const $collapseSelectedButton = template.find('.summarize-summary-history-collapse-selected');
+        const $toggleSelectedButton = template.find('.summarize-summary-history-toggle-selected');
+        const $batchModeSelect = template.find('.summarize-summary-history-batch-mode-select');
+        const $copySelectedButton = template.find('.summarize-summary-history-copy-selected');
+        const $compressSelectedButton = template.find('.summarize-summary-history-compress-selected');
         const $deleteSelectedButton = template.find('.summarize-summary-history-delete-selected');
-        const draftTexts = new Map();
+        // 記憶庫注入是否啟用（決定條目模式下拉選單、關鍵字設定、順序／觸發%欄位是否顯示）
+        const bankInjectionEnabled = !!this.getMemoryBankConfig().enabled;
+        // 批量操作：開啟後每張卡片顯示獨立勾選框，可用全選/收起/開關/改狀態/複製/刪除套用於已勾選項目
+        let batchModeActive = false;
+        const multiSelectIds = new Set();
+        // 收合狀態儲存在條目本身（item.collapsed），即時持久化，重開面板/重載後仍保留
+        const isCollapsed = (item) => !!item?.collapsed;
+        let draggingItemId = null;
+        const $dropIndicator = $('<div class="summarize-summary-history-drop-indicator"></div>');
+        // 中鍵按住拖動可捲動列表（與左鍵拖曳排序互不干擾）
+        let middlePan = null;
 
-        const captureDraftTextsFromDom = () => {
-            $list.find('textarea.summarize-summary-history-text').each((_, element) => {
-                const $textarea = $(element);
-                const itemId = String($textarea.attr('data-summary-id') || '').trim();
-                if (!itemId) {
-                    return;
-                }
-
-                draftTexts.set(itemId, String($textarea.val() || ''));
-            });
+        const loadBankConfigIntoForm = () => {
+            const cfg = this.getMemoryBankConfig();
+            $listLimitInput.val(Number.isInteger(cfg.listDisplayLimit) ? cfg.listDisplayLimit : '');
         };
 
-        const getDraftText = (item = {}) => {
-            const itemId = String(item?.id || '').trim();
-            if (!itemId) {
-                return String(item?.text || '');
+        // 輸入數字/關鍵字期間節流，避免每個按鍵都重建整份清單 DOM 造成卡頓
+        const applyListLimitInput = () => {
+            const cfg = this.getMemoryBankConfig();
+            cfg.listDisplayLimit = normalizeMemoryBankListDisplayLimit($listLimitInput.val());
+            this.persistMemoryBankConfig();
+            renderList();
+        };
+        let listLimitDebounceTimer = null;
+        $listLimitInput.on('input', () => {
+            clearTimeout(listLimitDebounceTimer);
+            listLimitDebounceTimer = setTimeout(applyListLimitInput, 400);
+        });
+        $listLimitInput.on('change', () => {
+            clearTimeout(listLimitDebounceTimer);
+            listLimitDebounceTimer = null;
+            applyListLimitInput();
+        });
+
+        let searchDebounceTimer = null;
+        $searchInput.on('input', () => {
+            clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = setTimeout(renderList, 250);
+        });
+
+        $addEntryButton.on('click', () => {
+            const created = this.addMemoryBankEntry('');
+            if (!created) {
+                return;
             }
+            historyItems = this.getSummaryHistory();
+            justCreatedIds.add(created.id);
+            renderList();
+            template.find(`[data-summary-id="${created.id}"]`).closest('.summarize-summary-history-item')
+                .find('textarea.summarize-summary-history-text').trigger('focus');
+        });
 
-            return draftTexts.has(itemId)
-                ? String(draftTexts.get(itemId) || '')
-                : String(item?.text || '');
-        };
+        loadBankConfigIntoForm();
 
         const persist = () => {
             historyItems = this.saveSummaryHistory(historyItems);
         };
 
-        const getDisplayOrderedItems = () => {
-            const order = this.getSummaryHistoryDisplayOrder();
-            return historyItems
-                .slice()
-                .sort((a, b) => this.compareSummaryHistoryItemsForDisplay(a, b, order));
+        // 由於 saveSummaryHistory 會回傳全新正規化後的物件（非原物件參照），
+        // 逐欄位即時儲存前先以 id 將最新變更寫回目前的 historyItems，避免同一張卡片連續操作時遺失中間變更。
+        const reconcileAndPersist = (...items) => {
+            for (const target of items) {
+                const idx = historyItems.findIndex(entry => entry.id === target.id);
+                if (idx !== -1) {
+                    historyItems[idx] = target;
+                }
+            }
+            persist();
         };
 
-        const buildIncludeHint = () => {
-            const includedItems = historyItems.filter(item => item.included !== false);
-            const selectedForMacro = this.getSelectedPastSummariesForMacro(includedItems);
-            const limit = this.getPastSummariesLimit();
+        // 文字類輸入（內容/關鍵字/名稱/順序/觸發%）節流：輸入期間僅累積待儲存項目，停止輸入一段時間後才真正寫入，
+        // 避免每個按鍵都觸發一次聊天 metadata 寫入造成卡頓；失焦（change）或關閉彈窗時立即補寫，避免來不及儲存就遺失。
+        let persistDebounceTimer = null;
+        const dirtyPersistItems = new Set();
+        const schedulePersist = (item, delay = 500) => {
+            dirtyPersistItems.add(item);
+            clearTimeout(persistDebounceTimer);
+            persistDebounceTimer = setTimeout(() => {
+                persistDebounceTimer = null;
+                const targets = [...dirtyPersistItems];
+                dirtyPersistItems.clear();
+                reconcileAndPersist(...targets);
+            }, delay);
+        };
+        const flushPersist = (item = null) => {
+            if (item) {
+                dirtyPersistItems.add(item);
+            }
+            if (persistDebounceTimer) {
+                clearTimeout(persistDebounceTimer);
+                persistDebounceTimer = null;
+            }
+            if (dirtyPersistItems.size === 0) {
+                return;
+            }
+            const targets = [...dirtyPersistItems];
+            dirtyPersistItems.clear();
+            reconcileAndPersist(...targets);
+        };
+
+        // 顯示排序按鈕圖示/提示文字，依全域設定的排序準則與方向切換
+        const updateSortButtons = () => {
+            const cfg = this.getMemoryBankConfig();
+            const timeDesc = cfg.displaySortTimeDirection === MEMORY_BANK_SORT_DIRECTION.DESC;
+            const orderDesc = cfg.displaySortOrderDirection === MEMORY_BANK_SORT_DIRECTION.DESC;
+            $sortTimeButton.find('i').attr('class', timeDesc ? 'fa-solid fa-arrow-up-wide-short' : 'fa-solid fa-arrow-down-wide-short');
+            $sortTimeButton.attr('title', tSummary('sortTimeButtonTitle', { direction: tSummary(timeDesc ? 'sortTimeDesc' : 'sortTimeAsc') }));
+            $sortOrderButton.find('i').attr('class', orderDesc ? 'fa-solid fa-arrow-down-9-1' : 'fa-solid fa-arrow-down-1-9');
+            $sortOrderButton.attr('title', tSummary('sortOrderButtonTitle', { direction: tSummary(orderDesc ? 'sortOrderDesc' : 'sortOrderAsc') }));
+            $sortTimeButton.toggleClass('summarize-summary-history-sort-active', cfg.displaySortField === MEMORY_BANK_SORT_FIELD.TIME);
+            $sortOrderButton.toggleClass('summarize-summary-history-sort-active', cfg.displaySortField === MEMORY_BANK_SORT_FIELD.ORDER);
+        };
+
+        // 點擊排序鈕：切換為該排序準則並切換方向（同一顆鈕再點一次即切換方向）；
+        // 由於自訂（手動拖曳）排序永遠優先，主動點擊排序鈕視為使用者想改用該準則顯示，因此一併清除手動排序覆蓋。
+        const applySortButtonClick = (field) => {
+            const cfg = this.getMemoryBankConfig();
+            const directionKey = field === MEMORY_BANK_SORT_FIELD.ORDER ? 'displaySortOrderDirection' : 'displaySortTimeDirection';
+            if (cfg.displaySortField === field) {
+                cfg[directionKey] = cfg[directionKey] === MEMORY_BANK_SORT_DIRECTION.ASC ? MEMORY_BANK_SORT_DIRECTION.DESC : MEMORY_BANK_SORT_DIRECTION.ASC;
+            } else {
+                cfg.displaySortField = field;
+            }
+            this.persistMemoryBankConfig();
+
+            let manualCleared = false;
+            for (const item of historyItems) {
+                if (Number.isFinite(item.displayOrder)) {
+                    item.displayOrder = null;
+                    manualCleared = true;
+                }
+            }
+            if (manualCleared) {
+                persist();
+            }
+
+            updateSortButtons();
+            renderList();
+        };
+
+        $sortTimeButton.on('click', () => applySortButtonClick(MEMORY_BANK_SORT_FIELD.TIME));
+        $sortOrderButton.on('click', () => applySortButtonClick(MEMORY_BANK_SORT_FIELD.ORDER));
+        updateSortButtons();
+
+        // 基礎顯示順序：手動拖曳排序（displayOrder，每聊天持久化）優先於排序鈕設定；
+        // 「順序」欄位為提示詞注入順位，僅使用者手動更改，永遠不受此視覺排序影響。
+        const getSortedItems = () => {
+            // 真正手動拖曳過一定會產生「至少兩種不同數值」（逐一遞增編號）；
+            // 若所有 displayOrder 都相同（例如舊資料誤存為同一個值），視為尚未手動排序，改用排序鈕準則。
+            const distinctDisplayOrders = new Set(
+                historyItems.filter(item => Number.isFinite(item.displayOrder)).map(item => item.displayOrder),
+            );
+            const manualActive = distinctDisplayOrders.size > 1;
+            if (manualActive) {
+                return historyItems.slice().sort((a, b) => {
+                    const aOrder = Number.isFinite(a.displayOrder) ? a.displayOrder : Number.POSITIVE_INFINITY;
+                    const bOrder = Number.isFinite(b.displayOrder) ? b.displayOrder : Number.POSITIVE_INFINITY;
+                    if (aOrder !== bOrder) {
+                        return aOrder - bOrder;
+                    }
+                    return (a.createdAt || 0) - (b.createdAt || 0);
+                });
+            }
+
+            const cfg = this.getMemoryBankConfig();
+            const byOrder = cfg.displaySortField === MEMORY_BANK_SORT_FIELD.ORDER;
+            const direction = byOrder ? cfg.displaySortOrderDirection : cfg.displaySortTimeDirection;
+            const multiplier = direction === MEMORY_BANK_SORT_DIRECTION.DESC ? -1 : 1;
+
+            return historyItems.slice().sort((a, b) => {
+                const aPrimary = byOrder ? (a.order ?? 100) : (a.updatedAt || a.createdAt || 0);
+                const bPrimary = byOrder ? (b.order ?? 100) : (b.updatedAt || b.createdAt || 0);
+                if (aPrimary !== bPrimary) {
+                    return multiplier * (aPrimary - bPrimary);
+                }
+                // 主要排序值相同時以次要欄位排列，避免並列項目在切換方向時看起來毫無變化
+                const aSecondary = byOrder ? (a.updatedAt || a.createdAt || 0) : (a.order ?? 100);
+                const bSecondary = byOrder ? (b.updatedAt || b.createdAt || 0) : (b.order ?? 100);
+                return aSecondary - bSecondary;
+            });
+        };
+
+        // 新增條目一律釘選在本次彈窗顯示的最下方，不受排序準則/方向影響，方便使用者立即找到剛新增的條目
+        const justCreatedIds = new Set();
+        const pinJustCreatedToEnd = (items) => {
+            if (justCreatedIds.size === 0) {
+                return items;
+            }
+            const pinned = [];
+            const rest = [];
+            for (const item of items) {
+                (justCreatedIds.has(item.id) ? pinned : rest).push(item);
+            }
+            return rest.concat(pinned);
+        };
+
+        const buildSummaryLine = () => {
+            const enabledCount = historyItems.filter(item => item.included !== false).length;
             const includePastSummaries = $('#memory_include_past_summaries').prop('checked') ?? true;
 
             if (!includePastSummaries) {
-                return '目前未勾選「過往總結」，不會納入摘要';
+                return tSummary('summaryLineNoPast', { total: historyItems.length, enabled: enabledCount });
             }
 
-            if (limit === -1) {
-                return `已勾選 ${includedItems.length} 則，將以新到舊納入全部 ${selectedForMacro.length} 則`;
-            }
-
-            return `已勾選 ${includedItems.length} 則，將以新到舊納入最近 ${selectedForMacro.length} 則`;
+            const includedItems = historyItems.filter(item => item.included !== false);
+            const selectedForMacro = this.getSelectedPastSummariesForMacro(includedItems);
+            return tSummary('summaryLine', { total: historyItems.length, enabled: enabledCount, included: selectedForMacro.length });
         };
 
-        const updateBulkActionButtons = () => {
-            const selectedCount = historyItems.filter(item => item.included !== false).length;
-            const disabled = selectedCount === 0;
-            $saveSelectedButton.prop('disabled', disabled);
-            $deleteSelectedButton.prop('disabled', disabled);
+        const updateBatchSelectAllButton = () => {
+            const allIds = historyItems.map(item => String(item.id || '').trim());
+            const allSelected = allIds.length > 0 && allIds.every(id => multiSelectIds.has(id));
+            $batchSelectAllIcon.attr('class', allSelected ? 'fa-regular fa-square' : 'fa-solid fa-check-double');
+            $batchSelectAllButton.attr('title', tSummary(allSelected ? 'deselectAllTitle' : 'selectAllTitle'));
         };
 
-        const updateToggleSelectButton = () => {
-            const totalCount = historyItems.length;
-            const selectedCount = historyItems.filter(item => item.included !== false).length;
-            const allSelected = totalCount > 0 && selectedCount === totalCount;
+        const updateBatchControls = () => {
+            $batchToggleButton.toggleClass('summarize-summary-history-batch-toggle-active', batchModeActive);
+            $batchCount.text(batchModeActive ? `:${multiSelectIds.size}` : '');
+            $batchSelectAllButton.toggle(batchModeActive);
+            $collapseSelectedButton.toggle(batchModeActive);
+            $toggleSelectedButton.toggle(batchModeActive);
+            $batchModeSelect.toggle(batchModeActive);
+            $copySelectedButton.toggle(batchModeActive);
+            $compressSelectedButton.toggle(batchModeActive);
+            $deleteSelectedButton.toggle(batchModeActive);
 
-            if (allSelected) {
-                $toggleSelectButtonIcon.attr('class', 'fa-regular fa-square');
-                $toggleSelectButton.attr('title', '目前已全選，點擊可全部取消勾選');
-                return;
-            }
-
-            $toggleSelectButtonIcon.attr('class', 'fa-solid fa-check-double');
-            $toggleSelectButton.attr('title', '勾選全部總結');
-        };
-
-        const updateDisplayOrderButton = () => {
-            const order = this.getSummaryHistoryDisplayOrder();
-            const isAscending = order === 'floor_asc';
-
-            $displayOrderButtonIcon
-                .toggleClass('fa-arrow-down-1-9', isAscending)
-                .toggleClass('fa-arrow-down-9-1', !isAscending);
-            $displayOrderButton.attr(
-                'title',
-                isAscending
-                    ? '目前以樓層由低至高顯示，點擊改為由高至低'
-                    : '目前以樓層由高至低顯示，點擊改為由低至高',
-            );
-        };
-
-        const updateSummaryText = () => {
-            $summary.text(`共 ${historyItems.length} 則過往總結，${buildIncludeHint()}`);
+            const hasSelection = multiSelectIds.size > 0;
+            $collapseSelectedButton.prop('disabled', !hasSelection);
+            $toggleSelectedButton.prop('disabled', !hasSelection);
+            $batchModeSelect.prop('disabled', !hasSelection);
+            $copySelectedButton.prop('disabled', !hasSelection);
+            $compressSelectedButton.prop('disabled', !hasSelection);
+            $deleteSelectedButton.prop('disabled', !hasSelection);
+            updateBatchSelectAllButton();
         };
 
         const updateToolbarState = () => {
-            updateBulkActionButtons();
-            updateToggleSelectButton();
-            updateDisplayOrderButton();
-            updateSummaryText();
+            updateBatchControls();
+            $toolbarTitle.text(buildSummaryLine());
+        };
+
+        const exitBatchMode = () => {
+            batchModeActive = false;
+            multiSelectIds.clear();
         };
 
         const removeItemsByIdSet = (ids) => {
@@ -1031,67 +1533,336 @@ export class MemoryUI {
             const beforeCount = historyItems.length;
             historyItems = historyItems.filter(item => !ids.has(String(item.id || '').trim()));
 
-            for (const itemId of ids) {
-                draftTexts.delete(itemId);
+            for (const id of ids) {
+                multiSelectIds.delete(id);
             }
 
             persist();
             return Math.max(0, beforeCount - historyItems.length);
         };
 
+        let renderedItems = [];
+
         const renderList = () => {
-            captureDraftTextsFromDom();
             updateToolbarState();
+            $dropIndicator.detach();
 
             if (historyItems.length === 0) {
-                $list.html('<small class="summarize-popup-empty-note">沒有可顯示的總結</small>');
+                $list.empty().append($('<small class="summarize-popup-empty-note"></small>').text(tSummary('emptyHistoryNote')));
                 return;
             }
 
+            const sortedItems = getSortedItems();
+            const searchQuery = String($searchInput.val() || '').trim().toLowerCase();
+            let baseItems = sortedItems;
+
+            if (searchQuery) {
+                baseItems = sortedItems.filter(item => {
+                    const haystack = [
+                        item.text,
+                        item.displayName,
+                        Array.isArray(item.keywords) ? item.keywords.join(' ') : '',
+                    ].join(' ').toLowerCase();
+                    return haystack.includes(searchQuery);
+                });
+            } else {
+                const displayLimit = this.getMemoryBankConfig().listDisplayLimit;
+                if (Number.isInteger(displayLimit) && displayLimit > 0 && sortedItems.length > displayLimit) {
+                    // 「列出最新 N 則」依建立時間取最新，與 order（顯示/注入順序）無關
+                    const latestIds = new Set(
+                        historyItems.slice()
+                            .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+                            .slice(-displayLimit)
+                            .map(item => item.id),
+                    );
+                    baseItems = sortedItems.filter(item => latestIds.has(item.id));
+                }
+            }
+
+            const visibleItems = pinJustCreatedToEnd(baseItems);
+            renderedItems = visibleItems;
+
             $list.empty();
 
-            const orderedHistoryItems = getDisplayOrderedItems();
+            if (visibleItems.length === 0) {
+                $list.empty().append($('<small class="summarize-popup-empty-note"></small>').text(tSummary('noMatchNote')));
+                return;
+            }
 
-            for (const item of orderedHistoryItems) {
-                const $card = $('<div class="summarize-summary-history-item"></div>');
+            for (const item of visibleItems) {
+                const $card = $('<div class="summarize-summary-history-item"></div>')
+                    .attr('data-summary-id', item.id)
+                    .attr('draggable', 'false');
+
+                $card.on('dragstart', (event) => {
+                    draggingItemId = item.id;
+                    $card.addClass('summarize-summary-history-item-dragging');
+                    event.originalEvent?.dataTransfer?.setData('text/plain', item.id);
+                    if (event.originalEvent?.dataTransfer) {
+                        event.originalEvent.dataTransfer.effectAllowed = 'move';
+                    }
+                });
+                $card.on('dragend', () => {
+                    draggingItemId = null;
+                    if (dragOverRafId !== null) {
+                        cancelAnimationFrame(dragOverRafId);
+                        dragOverRafId = null;
+                    }
+                    $card.attr('draggable', 'false').removeClass('summarize-summary-history-item-dragging');
+                    $dropIndicator.detach();
+                });
+                $card.on('mouseup', () => {
+                    if (!draggingItemId) {
+                        $card.attr('draggable', 'false');
+                    }
+                });
+
                 const $header = $('<div class="summarize-summary-history-item-header"></div>');
-                const $includeLabel = $('<label class="checkbox_label summarize-checkbox-secondary"></label>');
-                const $includeCheckbox = $('<input type="checkbox" class="summarize-summary-history-include" />').prop('checked', item.included !== false);
-                const $includeText = $('<span></span>').text(this.getSummaryHistoryFloorLabel(item));
-                $includeLabel.append($includeCheckbox, $includeText);
+                const $headerLeft = $('<div class="summarize-summary-history-item-header-left"></div>');
+                const $headerRight = $('<div class="summarize-summary-history-item-header-right"></div>');
 
-                const metaText = this.formatTimestamp(item.updatedAt || item.createdAt);
-                const $metaGroup = $('<div class="summarize-summary-history-item-meta"></div>');
+                if (batchModeActive) {
+                    const $multiSelectCheckbox = $('<input type="checkbox" class="summarize-summary-history-multi-select" />')
+                        .attr('title', tSummary('multiSelectTitle'))
+                        .prop('checked', multiSelectIds.has(String(item.id || '').trim()));
+                    $multiSelectCheckbox.on('change', () => {
+                        const itemId = String(item.id || '').trim();
+                        if ($multiSelectCheckbox.prop('checked')) {
+                            multiSelectIds.add(itemId);
+                        } else {
+                            multiSelectIds.delete(itemId);
+                        }
+                        updateBatchControls();
+                    });
+                    $headerLeft.append($multiSelectCheckbox);
+                }
+
+                const $dragHandle = $('<button type="button" class="menu_button menu_button_icon summarize-summary-history-action-button summarize-summary-history-drag-handle"><i class="fa-solid fa-grip-lines"></i></button>')
+                    .attr('title', tSummary('dragHandleTitle'));
+                $dragHandle.on('mousedown', (event) => {
+                    if (event.button !== 0) {
+                        return;
+                    }
+                    $card.attr('draggable', 'true');
+                });
+                $headerLeft.append($dragHandle);
+
+                {
+                    const collapsedNow = isCollapsed(item);
+                    const $collapseButton = $('<button type="button" class="menu_button menu_button_icon summarize-summary-history-action-button summarize-summary-history-collapse-toggle"></button>')
+                        .attr('title', tSummary(collapsedNow ? 'expandContentTitle' : 'collapseContentTitle'))
+                        .append($(`<i class="fa-solid ${collapsedNow ? 'fa-circle-chevron-down' : 'fa-circle-chevron-up'}"></i>`));
+                    $collapseButton.on('click', () => {
+                        item.collapsed = !item.collapsed;
+                        reconcileAndPersist(item);
+                        renderList();
+                    });
+                    $headerLeft.append($collapseButton);
+                }
+
+                const $includeCheckbox = $('<input type="checkbox" class="summarize-summary-history-include" />')
+                    .prop('checked', item.included !== false);
+                const $toggleSlider = $('<span class="summarize-summary-history-toggle-slider"></span>');
+                const $enableToggleLabel = $('<label class="summarize-summary-history-toggle-switch"></label>')
+                    .attr('title', tSummary('enableToggleTitle'))
+                    .append($includeCheckbox, $toggleSlider);
+
+                const $nameInput = $('<input type="text" class="text_pole summarize-summary-history-item-name" />')
+                    .attr('placeholder', this.getSummaryHistoryFloorLabel(item))
+                    .attr('maxlength', 60)
+                    .val(item.displayName || '');
+
+                $headerLeft.append($enableToggleLabel, $nameInput);
+
                 const $tokenMeta = $('<small class="summarize-summary-history-token-meta"></small>').text(this.formatTokenCountText(null));
-                const $metaAndDelete = $('<div class="summarize-summary-history-item-update-block"></div>');
-                const $meta = $('<small class="summarize-summary-history-updated-meta"></small>').text(metaText ? `更新: ${metaText}` : '');
-                const $deleteSingleButton = $('<button type="button" class="menu_button menu_button_icon summarize-summary-history-action-button summarize-summary-history-delete-single" title="刪除此則總結" aria-label="刪除此則總結"></button>');
-                $deleteSingleButton.append($('<i class="fa-solid fa-trash"></i>'));
-                $metaAndDelete.append($meta, $deleteSingleButton);
-                $metaGroup.append($tokenMeta, $metaAndDelete);
+                const metaText = this.formatTimestamp(item.updatedAt || item.createdAt);
+                const $meta = $('<small class="summarize-summary-history-updated-meta"></small>').text(metaText ? tSummary('updatedMetaText', { time: metaText }) : '');
+                const $copySingleButton = $('<button type="button" class="menu_button menu_button_icon summarize-summary-history-action-button summarize-summary-history-copy-single"><i class="fa-solid fa-copy"></i></button>')
+                    .attr('title', tSummary('copySingleTitle'));
+                const $deleteSingleButton = $('<button type="button" class="menu_button menu_button_icon summarize-summary-history-action-button summarize-summary-history-delete-single"><i class="fa-solid fa-trash"></i></button>')
+                    .attr({ title: tSummary('deleteSingleTitle'), 'aria-label': tSummary('deleteSingleTitle') });
 
-                $header.append($includeLabel, $metaGroup);
+                $headerRight.append($tokenMeta, $meta, $copySingleButton, $deleteSingleButton);
+                $header.append($headerLeft, $headerRight);
+                $card.append($header);
 
+                // 彈窗尚未掛載到 DOM 時結果可能已先回傳，故不檢查是否已連結，直接寫入元素
                 this.getSummaryHistoryTokenCount(item)
                     .then(tokenCount => {
-                        if (!$tokenMeta.closest('body').length) {
-                            return;
-                        }
-
                         $tokenMeta.text(this.formatTokenCountText(tokenCount));
                     })
                     .catch(() => {
-                        if (!$tokenMeta.closest('body').length) {
-                            return;
-                        }
-
                         $tokenMeta.text(this.formatTokenCountText(null));
                     });
 
-                const draftText = getDraftText(item);
+                $card.toggleClass('summarize-summary-history-item-disabled', item.included === false);
+
+                $includeCheckbox.on('change', () => {
+                    const checked = $includeCheckbox.prop('checked');
+                    item.included = checked;
+                    item.bankEnabled = checked;
+                    $card.toggleClass('summarize-summary-history-item-disabled', !checked);
+                    reconcileAndPersist(item);
+                    updateToolbarState();
+                });
+
+                $nameInput.on('input', () => {
+                    item.displayName = String($nameInput.val() || '').trim();
+                    schedulePersist(item);
+                });
+                $nameInput.on('change', () => {
+                    item.displayName = String($nameInput.val() || '').trim();
+                    flushPersist(item);
+                });
+
+                $copySingleButton.on('click', async () => {
+                    try {
+                        const copied = await copyTextToClipboard(item.text);
+                        if (!copied) {
+                            throw new Error(tSummary('copyUnsupported'));
+                        }
+                        this.toastr?.success(tSummary('copiedSingleToast'));
+                    } catch (error) {
+                        this.toastr?.error(tSummary('copyFailedToast', { message: error?.message || tSummary('unknownError') }));
+                    }
+                });
+
+                $deleteSingleButton.on('click', () => {
+                    const itemId = String(item.id || '').trim();
+                    if (!itemId) {
+                        return;
+                    }
+
+                    const confirmed = window.confirm(
+                        tSummary('confirmDeleteSingle', { name: item.displayName || this.getSummaryHistoryFloorLabel(item) }),
+                    );
+                    if (!confirmed) {
+                        return;
+                    }
+
+                    const removedCount = removeItemsByIdSet(new Set([itemId]));
+                    if (removedCount > 0) {
+                        renderList();
+                        this.toastr?.success(tSummary('deletedSingleToast'));
+                    }
+                });
+
+                if (isCollapsed(item)) {
+                    $card.addClass('summarize-summary-history-item-collapsed');
+                }
+
+                const $modeSelect = $(`
+                    <select class="text_pole summarize-summary-history-item-mode">
+                        <option value="constant">🔵</option>
+                        <option value="keyword">🟢</option>
+                        <option value="vector">🔗</option>
+                    </select>
+                `).val(item.mode).toggle(bankInjectionEnabled);
+                $headerLeft.append($modeSelect);
+
+                // 順序／觸發%置於 mode 選單之後的 header 區塊，條目收合時仍維持顯示，不隨內容一併收起
+                const $orderInput = $('<input type="number" step="1" class="text_pole summarize-summary-history-item-order" />').attr('title', tSummary('orderInputTitle')).val(item.order ?? 100);
+                const $probabilityInput = $('<input type="number" min="0" max="100" step="1" class="text_pole summarize-summary-history-item-probability" />').attr('title', tSummary('probabilityInputTitle')).val(item.triggerChance ?? 100);
+                const $orderProbabilityFields = $('<div class="summarize-summary-history-item-order-fields"></div>')
+                    .append(
+                        $('<label><small></small></label>').find('small').text(tSummary('orderFieldLabel')).end(), $orderInput,
+                        $('<label><small></small></label>').find('small').text(tSummary('probabilityFieldLabel')).end(), $probabilityInput,
+                    )
+                    .toggle(bankInjectionEnabled);
+                $headerLeft.append($orderProbabilityFields);
+
+                const applyOrderInput = () => {
+                    const parsed = Number.parseInt($orderInput.val(), 10);
+                    item.order = Number.isFinite(parsed) ? parsed : 100;
+                };
+                $orderInput.on('input', () => { applyOrderInput(); schedulePersist(item); });
+                $orderInput.on('change', () => { applyOrderInput(); flushPersist(item); });
+
+                const applyProbabilityInput = () => {
+                    const parsed = Number.parseInt($probabilityInput.val(), 10);
+                    item.triggerChance = Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 100;
+                };
+                $probabilityInput.on('input', () => { applyProbabilityInput(); schedulePersist(item); });
+                $probabilityInput.on('change', () => { applyProbabilityInput(); flushPersist(item); });
+
                 const $textarea = $('<textarea class="text_pole summarize-summary-history-text" rows="5"></textarea>')
                     .attr('data-summary-id', item.id)
-                    .val(draftText);
+                    .val(item.text || '');
+
+                const $keywordSettings = $(`
+                    <details class="summarize-summary-history-item-keyword-settings">
+                        <summary><small data-i18n-text="keywordSettingsLabel">關鍵字設定</small></summary>
+                        <div class="summarize-summary-history-item-keyword-body">
+                            <input type="text" class="text_pole summarize-summary-history-item-keywords" style="width: 100%;" data-i18n-placeholder="keywordsInputPlaceholder" />
+                            <div class="summarize-summary-history-keyword-options">
+                                <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify">
+                                    <input type="checkbox" class="summarize-summary-history-item-case-sensitive" />
+                                    <span class="summarize-label-size-13" data-i18n-text="caseSensitiveLabel">區分大小寫</span>
+                                </label>
+                                <label class="checkbox_label summarize-checkbox-secondary summarize-checkbox-like-specify">
+                                    <input type="checkbox" class="summarize-summary-history-item-whole-words" />
+                                    <span class="summarize-label-size-13" data-i18n-text="wholeWordsLabel">全字匹配</span>
+                                </label>
+                            </div>
+                        </div>
+                    </details>
+                `);
+                applyDomI18n($keywordSettings[0]);
+                const $keywordsInput = $keywordSettings.find('.summarize-summary-history-item-keywords').val(formatKeywordsForInput(item.keywords));
+                const $caseSensitiveCheckbox = $keywordSettings.find('.summarize-summary-history-item-case-sensitive').prop('checked', !!item.caseSensitive);
+                const $wholeWordsCheckbox = $keywordSettings.find('.summarize-summary-history-item-whole-words').prop('checked', !!item.matchWholeWords);
+                const $keywordRow = $('<div class="summarize-summary-history-item-keyword-row"></div>').append($keywordSettings);
+
+                // 關鍵字與向量比對並存：兩者皆可設定自訂關鍵字，恆定模式無需關鍵字才隱藏；未啟用記憶庫注入時也一律隱藏
+                const updateKeywordVisibility = () => {
+                    const mode = $modeSelect.val();
+                    $keywordSettings.toggle(bankInjectionEnabled && (mode === INDEPENDENT_MEMORY_MODE.KEYWORD || mode === INDEPENDENT_MEMORY_MODE.VECTOR));
+                };
+                updateKeywordVisibility();
+
+                const persistBankFieldChange = async (patch) => {
+                    const previousMode = item.mode;
+                    const previousVectorHash = item.vectorHash;
+                    Object.assign(item, patch);
+                    reconcileAndPersist(item);
+
+                    if (!this.independentMemoryService) {
+                        return;
+                    }
+
+                    const context = this.getContext ? this.getContext() : null;
+
+                    if (previousMode === INDEPENDENT_MEMORY_MODE.VECTOR && item.mode !== INDEPENDENT_MEMORY_MODE.VECTOR && previousVectorHash) {
+                        await this.independentMemoryService.removeEntryVector({ ...item, vectorHash: previousVectorHash }, context).catch(() => { });
+                        item.vectorHash = null;
+                        reconcileAndPersist(item);
+                    }
+                    // 切換為向量模式時不即時嵌入，聊天查詢前才會同步，避免編輯條目就產生嵌入請求。
+                };
+
+                $modeSelect.on('change', () => {
+                    updateKeywordVisibility();
+                    void persistBankFieldChange({ mode: normalizeIndependentMemoryMode($modeSelect.val()) });
+                });
+
+                $keywordsInput.on('input', () => {
+                    item.keywords = parseKeywordsInput($keywordsInput.val());
+                    schedulePersist(item);
+                });
+                $keywordsInput.on('change', () => {
+                    item.keywords = parseKeywordsInput($keywordsInput.val());
+                    flushPersist(item);
+                });
+
+                $caseSensitiveCheckbox.on('change', () => {
+                    item.caseSensitive = $caseSensitiveCheckbox.prop('checked');
+                    reconcileAndPersist(item);
+                });
+
+                $wholeWordsCheckbox.on('change', () => {
+                    item.matchWholeWords = $wholeWordsCheckbox.prop('checked');
+                    reconcileAndPersist(item);
+                });
 
                 let tokenRefreshVersion = 0;
                 const refreshTokenFromTextarea = async () => {
@@ -1102,214 +1873,372 @@ export class MemoryUI {
                         return;
                     }
 
-                    if (!$tokenMeta.closest('body').length) {
-                        return;
-                    }
-
                     $tokenMeta.text(this.formatTokenCountText(tokenCount));
                 };
+                const reportTokenRefreshFailure = () => {
+                    $tokenMeta.text(this.formatTokenCountText(null));
+                };
 
-                if (draftText !== String(item.text || '')) {
-                    refreshTokenFromTextarea().catch(() => {
-                        if (!$tokenMeta.closest('body').length) {
-                            return;
-                        }
+                // 符元計算會呼叫目前斷詞器（可能是遠端 API），節流避免每個按鍵都觸發一次請求
+                let tokenRefreshTimer = null;
+                $textarea.on('input', () => {
+                    item.text = String($textarea.val() || '');
+                    item.updatedAt = Date.now();
+                    schedulePersist(item);
 
-                        $tokenMeta.text(this.formatTokenCountText(null));
-                    });
+                    clearTimeout(tokenRefreshTimer);
+                    tokenRefreshTimer = setTimeout(() => {
+                        tokenRefreshTimer = null;
+                        refreshTokenFromTextarea().catch(reportTokenRefreshFailure);
+                    }, 400);
+                });
+                $textarea.on('change', () => {
+                    item.text = String($textarea.val() || '');
+                    item.updatedAt = Date.now();
+                    flushPersist(item);
+
+                    clearTimeout(tokenRefreshTimer);
+                    tokenRefreshTimer = null;
+                    refreshTokenFromTextarea().catch(reportTokenRefreshFailure);
+                });
+
+                if (!isCollapsed(item)) {
+                    $card.append($textarea, $keywordRow);
                 }
 
-                $includeCheckbox.on('change', () => {
-                    item.included = $includeCheckbox.prop('checked');
-                    persist();
-                    updateToolbarState();
-                });
-
-                $deleteSingleButton.on('click', () => {
-                    captureDraftTextsFromDom();
-
-                    const itemId = String(item.id || '').trim();
-                    if (!itemId) {
-                        return;
-                    }
-
-                    const confirmed = window.confirm(
-                        `即將永久刪除 ${this.getSummaryHistoryFloorLabel(item)} 這則總結。\n此操作無法復原，請再次確認是否繼續。`,
-                    );
-                    if (!confirmed) {
-                        return;
-                    }
-
-                    const removedCount = removeItemsByIdSet(new Set([itemId]));
-                    if (removedCount > 0) {
-                        renderList();
-                        this.toastr?.success('已刪除此則總結');
-                    }
-                });
-
-                $textarea.on('input', () => {
-                    draftTexts.set(String(item.id || '').trim(), String($textarea.val() || ''));
-                    refreshTokenFromTextarea().catch(() => {
-                        if (!$tokenMeta.closest('body').length) {
-                            return;
-                        }
-
-                        $tokenMeta.text(this.formatTokenCountText(null));
-                    });
-                });
-
-                $card.append($header, $textarea);
                 $list.append($card);
             }
         };
 
-        $toggleSelectButton.on('click', () => {
-            captureDraftTextsFromDom();
+        // 以 requestAnimationFrame 節流 dragover，且指示線已在正確位置時跳過搬移，避免拖曳卡頓
+        let dragOverRafId = null;
+        let pendingDragOverEvent = null;
 
-            if (historyItems.length === 0) {
+        const processDragOver = () => {
+            dragOverRafId = null;
+            const event = pendingDragOverEvent;
+            pendingDragOverEvent = null;
+            if (!event || !draggingItemId) {
                 return;
             }
 
-            const selectedCount = historyItems.filter(item => item.included !== false).length;
-            const shouldSelectAll = selectedCount !== historyItems.length;
-
-            for (const item of historyItems) {
-                item.included = shouldSelectAll;
+            const listEl = $list[0];
+            const listRect = listEl.getBoundingClientRect();
+            const pointerY = event.clientY;
+            const scrollMargin = 36;
+            if (pointerY - listRect.top < scrollMargin) {
+                listEl.scrollTop -= 14;
+            } else if (listRect.bottom - pointerY < scrollMargin) {
+                listEl.scrollTop += 14;
             }
 
-            persist();
-            renderList();
-        });
-
-        $displayOrderButton.on('click', () => {
-            captureDraftTextsFromDom();
-
-            const currentOrder = this.getSummaryHistoryDisplayOrder();
-            const nextOrder = currentOrder === 'floor_asc' ? 'floor_desc' : 'floor_asc';
-            this.setSummaryHistoryDisplayOrder(nextOrder);
-            renderList();
-        });
-
-        const applyTopCountSelection = () => {
-            captureDraftTextsFromDom();
-
-            const parsed = Number.parseInt(String($topCountInput.val() || '').trim(), 10);
-            if (!Number.isInteger(parsed) || parsed < 1) {
-                this.toastr?.warning('請輸入大於等於 1 的整數');
+            const $target = $(document.elementFromPoint(event.clientX, pointerY)).closest('.summarize-summary-history-item');
+            if ($target.length === 0 || $target.attr('data-summary-id') === draggingItemId) {
                 return;
             }
 
-            const orderedHistoryItems = getDisplayOrderedItems();
+            const targetRect = $target[0].getBoundingClientRect();
+            const offsetY = pointerY - targetRect.top;
+            const wantBefore = offsetY < targetRect.height / 2;
+            const alreadyBefore = $dropIndicator[0].nextElementSibling === $target[0];
+            const alreadyAfter = $dropIndicator[0].previousElementSibling === $target[0];
 
-            for (const item of historyItems) {
-                item.included = false;
+            // 指示線已在正確位置時跳過 DOM 搬移，避免每個影格都強制觸發 reflow
+            if (wantBefore && alreadyBefore) {
+                return;
+            }
+            if (!wantBefore && alreadyAfter) {
+                return;
             }
 
-            const selectedItems = orderedHistoryItems.slice(0, parsed);
-            for (const item of selectedItems) {
-                item.included = true;
+            if (wantBefore) {
+                $dropIndicator.insertBefore($target);
+            } else {
+                $dropIndicator.insertAfter($target);
             }
-
-            persist();
-            renderList();
-            this.toastr?.success(`已勾選前 ${selectedItems.length} 則總結`);
         };
 
-        $applyTopCountButton.on('click', applyTopCountSelection);
-        $topCountInput.on('keydown', (event) => {
-            if (event.key !== 'Enter') {
+        $list.on('dragover', (event) => {
+            if (!draggingItemId) {
                 return;
             }
-
             event.preventDefault();
-            applyTopCountSelection();
+            if (event.originalEvent?.dataTransfer) {
+                event.originalEvent.dataTransfer.dropEffect = 'move';
+            }
+
+            pendingDragOverEvent = {
+                clientX: event.originalEvent?.clientX ?? event.clientX,
+                clientY: event.originalEvent?.clientY ?? event.clientY,
+            };
+            if (dragOverRafId === null) {
+                dragOverRafId = requestAnimationFrame(processDragOver);
+            }
         });
 
-        $saveSelectedButton.on('click', () => {
-            captureDraftTextsFromDom();
+        $list.on('dragleave', (event) => {
+            const relatedTarget = event.originalEvent?.relatedTarget ?? null;
+            if (event.target === $list[0] && !$list[0].contains(relatedTarget)) {
+                $dropIndicator.detach();
+            }
+        });
 
-            const selectedItems = historyItems.filter(item => item.included !== false);
-            if (selectedItems.length === 0) {
-                this.toastr?.warning('請先勾選要儲存的總結');
+        $list.on('drop', (event) => {
+            event.preventDefault();
+            const sourceId = draggingItemId;
+            draggingItemId = null;
+
+            if (!sourceId) {
+                $dropIndicator.detach();
                 return;
             }
 
-            const now = Date.now();
-            let updatedCount = 0;
-            let skippedCount = 0;
+            const ordered = renderedItems.slice();
+            const draggedIndex = ordered.findIndex(entry => entry.id === sourceId);
+            if (draggedIndex === -1) {
+                $dropIndicator.detach();
+                return;
+            }
 
-            historyItems = historyItems.map(item => {
-                if (item.included === false) {
-                    return item;
+            const [draggedItem] = ordered.splice(draggedIndex, 1);
+            let insertIndex = ordered.length;
+            const $nextCard = $dropIndicator.next('.summarize-summary-history-item');
+            if ($nextCard.length > 0) {
+                const nextId = $nextCard.attr('data-summary-id');
+                const idx = ordered.findIndex(entry => entry.id === nextId);
+                if (idx !== -1) {
+                    insertIndex = idx;
                 }
+            }
 
-                const itemId = String(item.id || '').trim();
-                const draftText = String(draftTexts.get(itemId) ?? item.text ?? '').trim();
-                if (!draftText) {
-                    skippedCount += 1;
-                    return item;
+            ordered.splice(insertIndex, 0, draggedItem);
+
+            // 拖曳僅改變「視覺順序」（displayOrder，每聊天持久化），永遠不觸碰「順序」欄位（提示詞注入順位，僅使用者手動更改才會變動）。
+            // 未在本次拖曳可見範圍內的條目（例如被搜尋篩選掉）維持其原本相對位置，僅將目前顯示的這批條目依新排列插回。
+            const visibleIds = new Set(renderedItems.map(entry => entry.id));
+            const baseline = getSortedItems();
+            const merged = [];
+            let cursor = 0;
+            for (const entry of baseline) {
+                if (visibleIds.has(entry.id)) {
+                    merged.push(ordered[cursor]);
+                    cursor += 1;
+                } else {
+                    merged.push(entry);
                 }
+            }
 
-                if (draftText === String(item.text || '')) {
-                    return item;
+            merged.forEach((entry, idx) => { entry.displayOrder = idx; });
+            reconcileAndPersist(...merged);
+            // 使用者已手動拖曳排序，取消「新增條目釘選最下方」的暫時性效果，避免剛拖走的新條目又被拉回底部
+            justCreatedIds.clear();
+            $dropIndicator.detach();
+            renderList();
+        });
+
+        $batchSelectAllButton.on('click', () => {
+            const allIds = historyItems.map(item => String(item.id || '').trim());
+            const allSelected = allIds.length > 0 && allIds.every(id => multiSelectIds.has(id));
+            if (allSelected) {
+                multiSelectIds.clear();
+            } else {
+                for (const id of allIds) {
+                    multiSelectIds.add(id);
                 }
+            }
+            renderList();
+        });
 
-                updatedCount += 1;
-                draftTexts.set(itemId, draftText);
+        $batchToggleButton.on('click', () => {
+            if (!batchModeActive && historyItems.length === 0) {
+                return;
+            }
 
-                return {
-                    ...item,
-                    text: draftText,
-                    updatedAt: now,
-                };
-            });
+            if (batchModeActive) {
+                exitBatchMode();
+            } else {
+                batchModeActive = true;
+                multiSelectIds.clear();
+            }
+            renderList();
+        });
+
+        $collapseSelectedButton.on('click', () => {
+            if (multiSelectIds.size === 0) {
+                this.toastr?.warning(tSummary('selectItemsFirst'));
+                return;
+            }
+
+            const targets = historyItems.filter(item => multiSelectIds.has(String(item.id || '').trim()));
+            const allCollapsed = targets.every(item => item.collapsed);
+            for (const item of targets) {
+                item.collapsed = !allCollapsed;
+            }
 
             persist();
             renderList();
-
-            if (updatedCount > 0) {
-                this.toastr?.success(`已儲存 ${updatedCount} 則勾選總結`);
-            } else {
-                this.toastr?.info('勾選項目沒有可儲存的變更');
-            }
-
-            if (skippedCount > 0) {
-                this.toastr?.warning(`有 ${skippedCount} 則內容為空，已略過`);
-            }
         });
 
-        $deleteSelectedButton.on('click', () => {
-            captureDraftTextsFromDom();
-
-            const selectedItems = historyItems.filter(item => item.included !== false);
-            const selectedCount = selectedItems.length;
-            if (selectedCount === 0) {
-                this.toastr?.warning('請先勾選要刪除的總結');
+        $toggleSelectedButton.on('click', () => {
+            if (multiSelectIds.size === 0) {
+                this.toastr?.warning(tSummary('selectItemsFirst'));
                 return;
             }
 
+            const targets = historyItems.filter(item => multiSelectIds.has(String(item.id || '').trim()));
+            const allEnabled = targets.every(item => item.included !== false);
+            const nextState = !allEnabled;
+
+            for (const item of targets) {
+                item.included = nextState;
+                item.bankEnabled = nextState;
+            }
+
+            persist();
+            renderList();
+            this.toastr?.success(tSummary('toggledSelectedToast', { count: targets.length, state: tSummary(nextState ? 'stateOn' : 'stateOff') }));
+        });
+
+        const BATCH_MODE_LABEL_KEYS = { constant: 'modeConstantName', keyword: 'modeKeywordName', vector: 'modeVectorName' };
+        const getBatchModeLabel = (mode) => tSummary(BATCH_MODE_LABEL_KEYS[mode] || 'modeConstantName');
+        $batchModeSelect.on('change', () => {
+            const nextMode = $batchModeSelect.val();
+            $batchModeSelect.val('');
+
+            if (!nextMode || multiSelectIds.size === 0) {
+                return;
+            }
+
+            const targets = historyItems.filter(item => multiSelectIds.has(String(item.id || '').trim()));
             const confirmed = window.confirm(
-                `即將永久刪除已勾選的 ${selectedCount} 則總結。\n此操作無法復原，請再次確認是否繼續。`,
+                tSummary('confirmBatchMode', { count: targets.length, mode: getBatchModeLabel(nextMode) }),
             );
             if (!confirmed) {
                 return;
             }
 
-            const selectedIds = new Set(selectedItems.map(item => String(item.id || '').trim()).filter(Boolean));
-            const removedCount = removeItemsByIdSet(selectedIds);
+            for (const item of targets) {
+                item.mode = normalizeIndependentMemoryMode(nextMode);
+            }
+
+            persist();
+            renderList();
+            this.toastr?.success(tSummary('batchModeSetToast', { count: targets.length, mode: getBatchModeLabel(nextMode) }));
+        });
+
+        $copySelectedButton.on('click', async () => {
+            if (multiSelectIds.size === 0) {
+                this.toastr?.warning(tSummary('selectToCopyFirst'));
+                return;
+            }
+
+            const selectedTexts = historyItems
+                .filter(item => multiSelectIds.has(String(item.id || '').trim()))
+                .map(item => String(item.text || '').trim())
+                .filter(Boolean);
+
+            if (selectedTexts.length === 0) {
+                this.toastr?.warning(tSummary('nothingToCopy'));
+                return;
+            }
+
+            try {
+                const copied = await copyTextToClipboard(selectedTexts.join('\n\n'));
+                if (!copied) {
+                    throw new Error(tSummary('copyUnsupported'));
+                }
+                this.toastr?.success(tSummary('copiedSelectedToast', { count: selectedTexts.length }));
+            } catch (error) {
+                this.toastr?.error(tSummary('copyFailedToast', { message: error?.message || tSummary('unknownError') }));
+            }
 
             renderList();
-            this.toastr?.success(`已刪除 ${removedCount} 則勾選總結`);
+        });
+
+        $compressSelectedButton.on('click', async () => {
+            if (multiSelectIds.size === 0) {
+                this.toastr?.warning(tSummary('selectItemsFirst'));
+                return;
+            }
+
+            const targets = historyItems.filter(item => multiSelectIds.has(String(item.id || '').trim()));
+            const confirmed = window.confirm(tSummary('confirmCompressSelected', { count: targets.length }));
+            if (!confirmed) {
+                return;
+            }
+
+            $compressSelectedButton.prop('disabled', true);
+            flushPersist();
+            const created = await this.compressSummaryEntries(targets);
+            if (created) {
+                historyItems = this.getSummaryHistory();
+                justCreatedIds.add(created.id);
+            }
+            renderList();
+        });
+
+        $deleteSelectedButton.on('click', () => {
+            if (multiSelectIds.size === 0) {
+                this.toastr?.warning(tSummary('selectToDeleteFirst'));
+                return;
+            }
+
+            const selectedCount = multiSelectIds.size;
+            const confirmed = window.confirm(
+                tSummary('confirmDeleteSelected', { count: selectedCount }),
+            );
+            if (!confirmed) {
+                return;
+            }
+
+            const removedCount = removeItemsByIdSet(new Set(multiSelectIds));
+            renderList();
+            this.toastr?.success(tSummary('deletedSelectedToast', { count: removedCount }));
         });
 
         renderList();
 
+        // 中鍵按住拖動可捲動列表，與左鍵拖曳排序互不干擾
+        const listEl = $list[0];
+        $list.on('mousedown', (event) => {
+            if (event.button !== 1) {
+                return;
+            }
+            event.preventDefault();
+            middlePan = { startY: event.clientY, startScrollTop: listEl.scrollTop };
+        });
+        const handleMiddlePanMove = (event) => {
+            if (!middlePan) {
+                return;
+            }
+            listEl.scrollTop = middlePan.startScrollTop - (event.clientY - middlePan.startY);
+        };
+        const handleMiddlePanEnd = (event) => {
+            if (middlePan && event.button === 1) {
+                middlePan = null;
+            }
+        };
+        $(document).on('mousemove.summaryHistoryPan', handleMiddlePanMove);
+        $(document).on('mouseup.summaryHistoryPan', handleMiddlePanEnd);
+
         const { callGenericPopup, POPUP_TYPE } = await import('../../../../../../popup.js');
-        await callGenericPopup(template, POPUP_TYPE.TEXT, '', {
+        const popupPromise = callGenericPopup(template, POPUP_TYPE.TEXT, '', {
             wide: true,
             large: true,
             allowVerticalScrolling: false,
         });
+
+        // 新條目的 order 預設為目前最大值+1，排在最後方，選開面板即捲動至最底部可直接看到最新條目
+        const scrollListToBottom = () => {
+            listEl.scrollTop = listEl.scrollHeight;
+        };
+        scrollListToBottom();
+        requestAnimationFrame(scrollListToBottom);
+
+        await popupPromise;
+        // 關閉前補寫任何仍在節流等待中的編輯，避免來不及儲存就遺失
+        flushPersist();
+        $(document).off('.summaryHistoryPan');
     }
 
     encodeApiProfileSelection(profileName) {
@@ -1773,6 +2702,7 @@ export class MemoryUI {
         changed = this.removeScopedCacheEntriesByChatId(this.getScopedChatStateCache(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY), deletedChatId) || changed;
         changed = this.removeScopedCacheEntriesByChatId(this.getScopedChatStateCache(SCOPED_SUMMARY_HISTORY_CACHE_KEY), deletedChatId) || changed;
         changed = this.removeScopedCacheEntriesByChatId(this.getScopedChatStateCache(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY), deletedChatId) || changed;
+        changed = this.removeScopedCacheEntriesByChatId(this.getScopedChatStateCache(SCOPED_SUMMARY_ORDER_MIGRATED_CACHE_KEY), deletedChatId) || changed;
 
         const context = this.getContext ? this.getContext() : getContext();
         const currentChatId = this.normalizeChatId(context?.chatId || context?.getCurrentChatId?.());
@@ -1783,6 +2713,7 @@ export class MemoryUI {
                 CHAT_META_REFERENCE_WORLD_BOOK_KEY,
                 CHAT_META_SUMMARY_HISTORY_KEY,
                 CHAT_META_LAST_SUMMARIZED_FLOOR_KEY,
+                CHAT_META_SUMMARY_ORDER_MIGRATED_KEY,
             ]);
 
             if (this.settings?.selected_content) {
@@ -1810,6 +2741,7 @@ export class MemoryUI {
         changed = this.cleanupScopedCacheEntries(this.getScopedChatStateCache(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY)) || changed;
         changed = this.cleanupScopedCacheEntries(this.getScopedChatStateCache(SCOPED_SUMMARY_HISTORY_CACHE_KEY)) || changed;
         changed = this.cleanupScopedCacheEntries(this.getScopedChatStateCache(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY)) || changed;
+        changed = this.cleanupScopedCacheEntries(this.getScopedChatStateCache(SCOPED_SUMMARY_ORDER_MIGRATED_CACHE_KEY)) || changed;
 
         if (changed && this.saveSettingsDebounced) {
             this.saveSettingsDebounced();
@@ -1834,10 +2766,68 @@ export class MemoryUI {
 
         $('#memory_output_copy').off('click').on('click', () => this.copyOutputToClipboard());
         $('#memory_view_summary_history').off('click').on('click', () => this.showSummaryHistoryPopup());
+        $('#memory_bank_button_settings').off('click').on('click', () => this.showSummaryHistoryPopup());
+
+        $('#memory_indep_auto_add').off('change').on('change', (e) => {
+            const cfg = this.getMemoryBankConfig();
+            cfg.enabled = !!e.target.checked;
+            this.persistMemoryBankConfig();
+            $('#memory_bank_entry_rule_settings').toggle(cfg.enabled);
+            $('#memory_bank_prefix_details').toggle(cfg.enabled);
+        });
+
+        $('#memory_bank_position').off('change').on('change', () => {
+            const raw = String($('#memory_bank_position').val() || INDEPENDENT_MEMORY_POSITION.AFTER_MAIN);
+            const [position, role] = raw.split(':');
+            const cfg = this.getMemoryBankConfig();
+            cfg.position = normalizeIndependentMemoryPosition(position);
+            if (cfg.position === INDEPENDENT_MEMORY_POSITION.DEPTH) {
+                cfg.role = normalizeIndependentMemoryRole(role);
+            }
+            this.updateMemoryBankDepthVisibility();
+            this.persistMemoryBankConfig();
+        });
+
+        $('#memory_bank_depth').off('change input').on('change input', () => {
+            this.getMemoryBankConfig().depth = normalizeIndependentMemoryDepth($('#memory_bank_depth').val());
+            this.persistMemoryBankConfig();
+        });
+
+        $('#memory_bank_prefix').off('change input').on('change input', () => {
+            this.getMemoryBankConfig().prefix = normalizeIndependentMemoryPrefix($('#memory_bank_prefix').val());
+            this.persistMemoryBankConfig();
+        });
+
+        $('#memory_compress_prompt').off('change input').on('change input', () => {
+            this.getMemoryBankConfig().compressPrompt = normalizeCompressPrompt($('#memory_compress_prompt').val());
+            this.persistMemoryBankConfig();
+        });
+
+        $('#reset_memory_compress_prompt').off('click').on('click', () => {
+            $('#memory_compress_prompt').val(DEFAULT_COMPRESS_PROMPT);
+            this.getMemoryBankConfig().compressPrompt = DEFAULT_COMPRESS_PROMPT;
+            this.persistMemoryBankConfig();
+        });
+
+        $('#memory_bank_create_primary_keyword, #memory_bank_primary_keyword, #memory_bank_entry_state')
+            .off('change input').on('change input', () => {
+                const cfg = this.getMemoryBankConfig();
+                cfg.createPrimaryKeyword = $('#memory_bank_create_primary_keyword').prop('checked');
+                cfg.primaryKeyword = String($('#memory_bank_primary_keyword').val() || '').trim();
+                cfg.entryState = normalizeIndependentMemoryMode($('#memory_bank_entry_state').val(), INDEPENDENT_MEMORY_MODE.CONSTANT);
+                this.persistMemoryBankConfig();
+            });
+
+        this.loadMemoryBankConfigIntoForm();
 
         // 保存設定
         $('#memory_summary_format, #memory_summary_word_count, #memory_summary_language, #memory_include_past_summaries, #memory_past_summaries_limit, #memory_hide_floors_after_summary, #memory_pause_chat_before_summary_complete, #memory_worldbook_entry_state, #memory_worldbook_insertion_depth, #memory_worldbook_exclude_recursion, #memory_worldbook_prevent_recursion')
             .off('change input').on('change input', () => this.saveApiConfig());
+
+        // 「總結 API 納入」欄位僅在勾選「參考過往總結」時顯示
+        $('#memory_include_past_summaries').on('change', () => {
+            $('#memory_past_summaries_limit_wrapper').toggle($('#memory_include_past_summaries').prop('checked'));
+        });
 
         $('#memory_worldbook_insertion_position').off('change').on('change', () => {
             this.updateWorldBookInsertionDepthVisibility();
@@ -1941,7 +2931,7 @@ export class MemoryUI {
 
             if (!response || response.trim().length < 2) {
                 setTimeout(() => {
-                    this.toastr?.error('AI 返回了空內容，請檢查 API 設定和網路連線', '總結失敗');
+                    this.toastr?.error(tSummary('emptyAiResponseToast'), tSummary('summaryFailedTitle'));
                 }, 100);
                 this.displayResponse('');
                 this.hideLoading();
@@ -1967,10 +2957,10 @@ export class MemoryUI {
             const profiles = await this.memoryService.getSTConnectionProfiles();
 
             $select.empty();
-            $select.append('<option value="st_current">SillyTavern 當前連線（跟隨聊天）</option>');
+            $select.append($('<option value="st_current"></option>').text(tSummary('apiSourceCurrentOption')));
 
             if (profiles.length > 0) {
-                const $group = $('<optgroup label="已儲存 API 連線檔"></optgroup>');
+                const $group = $('<optgroup></optgroup>').attr('label', tSummary('savedApiProfilesGroup'));
 
                 for (const profile of profiles) {
                     const name = String(profile?.name || '').trim();
@@ -1992,13 +2982,13 @@ export class MemoryUI {
             $select.val(nextSelection);
             this.handleApiSourceChange(nextSelection, { skipSave: true });
 
-            $('#memory_api_source_hint').text(`已載入 ${profiles.length} 個 API 連線檔`);
+            $('#memory_api_source_hint').text(tSummary('loadedApiProfilesCountText', { count: profiles.length }));
 
             if (showToast) {
-                this.toastr?.success(`已載入 ${profiles.length} 個 API 連線檔`);
+                this.toastr?.success(tSummary('loadedApiProfilesCountText', { count: profiles.length }));
             }
         } catch (error) {
-            this.toastr?.error('讀取 API 連線檔失敗: ' + error.message);
+            this.toastr?.error(tSummary('readProfilesFailed', { message: error.message }));
         }
     }
 
@@ -2022,15 +3012,15 @@ export class MemoryUI {
         }
 
         const fallbackLines = [
-            '目前模型/API: -',
-            '目前上下文長度限制: -',
-            '目前最大回應長度: -',
-            '目前溫度/Top-K/Top-P/Top-A/Min-P/懲罰: -',
+            tSummary('runtimeHintModel', { value: '-' }),
+            tSummary('runtimeHintContextLength', { value: '-' }),
+            tSummary('runtimeHintMaxResponse', { value: '-' }),
+            tSummary('runtimeHintSamplers', { value: '-' }),
         ];
 
         try {
             if (!this.memoryService || typeof this.memoryService.getResolvedApiRuntimeConfig !== 'function') {
-                throw new Error('Runtime API 設定解析器不可用');
+                throw new Error(tSummary('runtimeResolverUnavailable'));
             }
 
             const resolvedSelection = this.resolveApiSourceSelection();
@@ -2053,10 +3043,10 @@ export class MemoryUI {
             const repetitionPenalty = this.formatRuntimeNumber(generation.repetitionPenalty);
 
             const runtimeLines = [
-                `目前模型/API: ${model} / ${source}${presetName ? ` (Preset: ${presetName})` : ''}`,
-                `目前上下文長度限制: ${contextLength}`,
-                `目前最大回應長度: ${maxResponseLength}`,
-                `目前溫度/Top-K/Top-P/Top-A/Min-P/懲罰: T ${temperature}, K ${topK}, P ${topP}, A ${topA}, MinP ${minP}, Presence ${presencePenalty}, Frequency ${frequencyPenalty}, Rep ${repetitionPenalty}`,
+                tSummary('runtimeHintModel', { value: `${model} / ${source}${presetName ? ` (Preset: ${presetName})` : ''}` }),
+                tSummary('runtimeHintContextLength', { value: contextLength }),
+                tSummary('runtimeHintMaxResponse', { value: maxResponseLength }),
+                tSummary('runtimeHintSamplers', { value: `T ${temperature}, K ${topK}, P ${topP}, A ${topA}, MinP ${minP}, Presence ${presencePenalty}, Frequency ${frequencyPenalty}, Rep ${repetitionPenalty}` }),
             ];
 
             $hint.empty();
@@ -2081,24 +3071,24 @@ export class MemoryUI {
             const context = getContext();
 
             if (!settings.master_enabled) {
-                this.toastr?.warning('總結助手已停用，請先啟用主開關');
+                this.toastr?.warning(tSummary('masterDisabledWarn'));
                 return;
             }
 
             if (!settings.selected_content.chat.enabled) {
-                this.toastr?.warning('請先在內容選擇中啟用聊天記錄');
+                this.toastr?.warning(tSummary('enableChatFirst'));
                 return;
             }
 
             if (!context.chat || context.chat.length === 0) {
-                this.toastr?.warning('當前沒有聊天記錄');
+                this.toastr?.warning(tSummary('noChatHistory'));
                 return;
             }
 
             const { messages, chatText: chatTexts, floorRange } = await this.collectSummaryChatMessages();
 
             if (messages.length === 0) {
-                this.toastr?.warning('沒有找到符合條件的聊天內容');
+                this.toastr?.warning(tSummary('noMatchingChat'));
                 return;
             }
             const startIndex = floorRange.start;
@@ -2128,16 +3118,16 @@ export class MemoryUI {
                 if (result.success) {
                     const responseText = String(result.response || '').trim();
                     if (!responseText) {
-                        this.toastr?.warning('總結返回的內容為空');
+                        this.toastr?.warning(tSummary('summaryEmptyWarn'));
                         return;
                     }
 
-                    this.addSummaryHistoryItem(responseText, floorRange);
+                    const createdSummaryItem = this.addSummaryHistoryItem(responseText, floorRange);
                     this.updateSummaryHistoryCounter();
 
                     const isValidResponse = this.isValidSummaryResponse(responseText);
                     if (!isValidResponse) {
-                        this.toastr?.warning('總結返回的內容過短或無效');
+                        this.toastr?.warning(tSummary('summaryTooShortWarn'));
                         return;
                     }
 
@@ -2148,19 +3138,21 @@ export class MemoryUI {
                         await this.createWorldBook(responseText, floorRange);
                     }
 
+                    this.applyMemoryBankAutoAdd(createdSummaryItem);
+
                     this.toastr?.success(tSummary('summaryDone', { start: startIndex, end: endIndex }));
                     await this.hideFloorsIfEnabled(startIndex, endIndex);
                 }
             } catch (error) {
                 console.error('[MemoryUI] 總結失敗:', error);
-                this.toastr?.error('總結失敗: ' + error.message);
+                this.toastr?.error(tSummary('summaryFailed', { message: error.message }));
                 this.hideLoading();
             } finally {
                 this.isProcessing = false;
             }
         } catch (error) {
             console.error('[MemoryUI] 獲取聊天內容失敗:', error);
-            this.toastr?.error('獲取聊天內容失敗: ' + error.message);
+            this.toastr?.error(tSummary('getChatFailed', { message: error.message }));
         }
     }
 
@@ -2206,7 +3198,6 @@ export class MemoryUI {
             ),
             includePastSummaries: $('#memory_include_past_summaries').prop('checked'),
             pastSummariesLimit: normalizePastSummariesLimit($('#memory_past_summaries_limit').val(), defaultMemorySettings.pastSummariesLimit),
-            summaryHistoryDisplayOrder: this.getSummaryHistoryDisplayOrder(),
             autoCreateWorldBook: $('#memory_auto_create_world_book').prop('checked'),
             // 根據是否有選擇指定世界書來決定模式
             worldBookMode: specifiedWorldBook ? 'specify' : 'auto',
@@ -2230,6 +3221,7 @@ export class MemoryUI {
             scopedSpecifiedWorldBookByChat: this.getScopedChatStateCache(SCOPED_SPECIFIED_WORLD_BOOK_CACHE_KEY),
             scopedSummaryHistoryByChat: this.getScopedChatStateCache(SCOPED_SUMMARY_HISTORY_CACHE_KEY),
             scopedLastSummarizedFloorByChat: this.getScopedChatStateCache(SCOPED_LAST_SUMMARIZED_FLOOR_CACHE_KEY),
+            scopedSummaryHistoryOrderMigratedByChat: this.getScopedChatStateCache(SCOPED_SUMMARY_ORDER_MIGRATED_CACHE_KEY),
             autoSummarize: {
                 enabled: $('#memory_auto_summarize_enabled').prop('checked'),
                 interval: Number.parseInt($('#memory_auto_summarize_interval').val(), 10) || 10,
@@ -2241,6 +3233,8 @@ export class MemoryUI {
             },
             hideFloorsAfterSummary: $('#memory_hide_floors_after_summary').prop('checked'),
             pauseChatBeforeSummaryComplete: $('#memory_pause_chat_before_summary_complete').prop('checked'),
+            // 記憶庫（獨立於本次表單欄位）維持原樣，避免被本函式的整體覆寫沖掉
+            independentMemory: this.settings?.memory?.independentMemory || createDefaultIndependentMemorySettings(),
         };
 
         this.settings.memory = memoryConfig;
@@ -2280,6 +3274,7 @@ export class MemoryUI {
         $('#memory_summary_language').val(normalizeSummaryLanguage(config.summaryLanguage, defaultMemorySettings.summaryLanguage));
         $('#memory_include_past_summaries').prop('checked', config.includePastSummaries !== false);
         $('#memory_past_summaries_limit').val(normalizePastSummariesLimit(config.pastSummariesLimit, defaultMemorySettings.pastSummariesLimit));
+        $('#memory_past_summaries_limit_wrapper').toggle(config.includePastSummaries !== false);
         $('#memory_auto_create_world_book').prop('checked', config.autoCreateWorldBook || false);
 
         // 世界書模式設定（新邏輯：根據是否有指定世界書來決定模式）
@@ -2361,7 +3356,7 @@ export class MemoryUI {
             await this.loadReferenceWorldBookEntries(config.bookName, config.entryIds || [], false);
         } else {
             this.referenceWorldBookData = null;
-            $('#memory_reference_worldbook_entries').html('<small style="color: var(--SmartThemeEmColor);">請先選擇世界書</small>');
+            $('#memory_reference_worldbook_entries').empty().append(this.buildEmNote('referenceWorldbookSelectFirst'));
         }
     }
 
@@ -2410,7 +3405,7 @@ export class MemoryUI {
             const data = await response.json();
             const worldNames = (data.world_names || []).slice().sort((left, right) => left.localeCompare(right));
             const $select = $('#memory_reference_worldbook_select');
-            $select.empty().append('<option value="">-- 請選擇世界書 --</option>');
+            $select.empty().append($('<option value=""></option>').text(tSummary('referenceWorldbookDefaultOption')));
 
             for (const name of worldNames) {
                 $select.append(`<option value="${name}">${name}</option>`);
@@ -2421,10 +3416,10 @@ export class MemoryUI {
             }
 
             if (showToast) {
-                this.toastr?.success(`已載入 ${worldNames.length} 個可參考世界書`);
+                this.toastr?.success(tSummary('loadedReferenceWorldbooksCountText', { count: worldNames.length }));
             }
         } catch (error) {
-            this.toastr?.error('刷新參考世界書列表失敗: ' + error.message);
+            this.toastr?.error(tSummary('refreshRefWorldbooksFailed', { message: error.message }));
         }
     }
 
@@ -2432,7 +3427,7 @@ export class MemoryUI {
         const $container = $('#memory_reference_worldbook_entries');
         if (!bookName) {
             this.referenceWorldBookData = null;
-            $container.html('<small style="color: var(--SmartThemeEmColor);">請先選擇世界書</small>');
+            $container.empty().append(this.buildEmNote('referenceWorldbookSelectFirst'));
             return;
         }
 
@@ -2442,12 +3437,12 @@ export class MemoryUI {
             this.renderReferenceWorldBookEntries(worldInfo, selectedIds);
             if (showToast) {
                 const count = Object.keys(worldInfo?.entries || {}).length;
-                this.toastr?.success(`已載入 ${count} 個世界書條目`);
+                this.toastr?.success(tSummary('loadedWorldbookEntriesCountText', { count }));
             }
         } catch (error) {
             this.referenceWorldBookData = null;
-            $container.html('<small style="color: var(--SmartThemeEmColor);">讀取世界書失敗</small>');
-            this.toastr?.error('讀取參考世界書失敗: ' + error.message);
+            $container.empty().append(this.buildEmNote('readWorldbookFailedNote'));
+            this.toastr?.error(tSummary('readRefWorldbookFailed', { message: error.message }));
         }
     }
 
@@ -2462,7 +3457,7 @@ export class MemoryUI {
         });
 
         if (entries.length === 0) {
-            $container.html('<small style="color: var(--SmartThemeEmColor);">此世界書沒有可選條目</small>');
+            $container.empty().append(this.buildEmNote('worldbookNoSelectableEntries'));
             return;
         }
 
@@ -2706,8 +3701,9 @@ export class MemoryUI {
         return frameStack[0].chunks.join('');
     }
 
-    renderSummaryTemplate(macroContext) {
-        const template = $('#memory_summary_format').val() || this.settings.memory?.summaryFormat || defaultMemorySettings.summaryFormat;
+    renderSummaryTemplate(macroContext, templateOverride = null) {
+        const template = templateOverride
+            ?? ($('#memory_summary_format').val() || this.settings.memory?.summaryFormat || defaultMemorySettings.summaryFormat);
         const withIfBlocks = this.renderSummaryTemplateIfBlocks(template, macroContext);
         const rendered = withIfBlocks
             .replace(/{{\s*([a-z_][a-z0-9_]*)\s*}}/gi, (_, key) => {
@@ -2810,25 +3806,25 @@ export class MemoryUI {
     async copyOutputToClipboard() {
         const output = String($('#memory_output').val() || '').trim();
         if (!output) {
-            this.toastr?.warning('目前沒有可複製的 AI 回覆');
+            this.toastr?.warning(tSummary('noAiReplyToCopy'));
             return;
         }
 
         try {
             const copied = await copyTextToClipboard(output);
             if (!copied) {
-                throw new Error('瀏覽器不支援複製功能');
+                throw new Error(tSummary('copyUnsupported'));
             }
 
-            this.toastr?.success('已複製 AI 回覆');
+            this.toastr?.success(tSummary('copiedAiReply'));
         } catch (error) {
-            this.toastr?.error('複製失敗: ' + (error?.message || '未知錯誤'));
+            this.toastr?.error(tSummary('copyFailedToast', { message: error?.message || tSummary('unknownError') }));
         }
     }
 
     displayError(error) {
-        this.toastr?.error(`發送失敗: ${error.message}`);
-        $('#memory_output').val(`錯誤: ${error.message}`);
+        this.toastr?.error(tSummary('sendFailed', { message: error.message }));
+        $('#memory_output').val(tSummary('errorWithMessage', { message: error.message }));
         this.outputTokenRequestVersion += 1;
         this.setOutputTokenCountDisplay(null);
     }
@@ -2850,11 +3846,11 @@ export class MemoryUI {
     resetSummaryFormat() {
         $('#memory_summary_format').val(defaultMemorySettings.summaryFormat);
         this.saveApiConfig();
-        this.toastr?.success('已重置為預設總結格式');
+        this.toastr?.success(tSummary('resetFormatToast'));
     }
 
     async clearCurrentChatCacheWithConfirm() {
-        const confirmed = window.confirm('即將清理本次聊天快取（包含世界書選擇與自動總結基準）。\n此操作無法復原，是否繼續？');
+        const confirmed = window.confirm(tSummary('confirmClearChatCache'));
         if (!confirmed) {
             return;
         }
@@ -2880,11 +3876,11 @@ export class MemoryUI {
         await this.applyChatScopedWorldBookSettings();
         this.updateAutoSummarizeStatus();
         this.updateSummaryHistoryCounter();
-        this.toastr?.success('已清理本次聊天快取');
+        this.toastr?.success(tSummary('clearCacheToast'));
     }
 
     async resetAllSettingsWithConfirm() {
-        const confirmed = window.confirm('即將恢復總結助手預設設定，並清除所有已儲存快取。\n此操作無法復原，是否繼續？');
+        const confirmed = window.confirm(tSummary('confirmResetDefaults'));
         if (!confirmed) {
             return;
         }
@@ -2921,7 +3917,7 @@ export class MemoryUI {
         }
 
         this.displayResponse('');
-        this.toastr?.success('已恢復預設並清除快取');
+        this.toastr?.success(tSummary('resetDefaultsToast'));
     }
 
     buildWorldBookInsertionSelection(position, role) {
@@ -3026,14 +4022,14 @@ export class MemoryUI {
                 if (result.success) {
                     let successMessage = '';
                     if (result.isNewWorldBook) {
-                        successMessage = `成功創建世界書: ${result.name}`;
-                        if (result.newEntry) successMessage += '，並添加了第一個總結條目';
+                        successMessage = tSummary('createdWorldbookSuccess', { name: result.name });
+                        if (result.newEntry) successMessage += tSummary('worldbookFirstEntrySuffix');
                     } else {
                         successMessage = result.newEntry
-                            ? `在世界書「${result.name}」中添加了新的總結條目`
-                            : `世界書「${result.name}」已存在`;
+                            ? tSummary('addedWorldbookEntry', { name: result.name })
+                            : tSummary('worldbookAlreadyExists', { name: result.name });
                     }
-                    if (result.boundToChatLore) successMessage += '，已綁定為當前聊天的知識庫';
+                    if (result.boundToChatLore) successMessage += tSummary('worldbookBoundSuffix');
                     this.toastr?.success(successMessage);
 
                     if (this.eventSource && this.event_types) {
@@ -3042,14 +4038,14 @@ export class MemoryUI {
                     await updateSillyTavernWorldInfoList();
                 }
             } catch (error) {
-                this.toastr?.error('創建世界書失敗: ' + error.message);
+                this.toastr?.error(tSummary('createWorldbookFailed', { message: error.message }));
             } finally {
                 this.isCreatingWorldBook = false;
             }
         };
 
         const queuedTask = this.worldBookCreationQueue.then(runTask, runTask);
-        this.worldBookCreationQueue = queuedTask.catch(() => {});
+        this.worldBookCreationQueue = queuedTask.catch(() => { });
         return queuedTask;
     }
 
@@ -3081,10 +4077,10 @@ export class MemoryUI {
                 const hasSpecified = !!String($select.val() || '').trim();
                 $(`input[name="memory_worldbook_mode"][value="${hasSpecified ? 'specify' : 'auto'}"]`).prop('checked', true);
                 $('#memory_worldbook_link_to_chat').prop('checked', !hasSpecified);
-                this.toastr?.success(`已載入 ${worldNames.length} 個世界書`);
+                this.toastr?.success(tSummary('loadedWorldbooksCountText', { count: worldNames.length }));
             }
         } catch (error) {
-            this.toastr?.error('刷新世界書列表失敗: ' + error.message);
+            this.toastr?.error(tSummary('refreshWorldbooksFailed', { message: error.message }));
         }
     }
 
@@ -3114,15 +4110,15 @@ export class MemoryUI {
         try {
             const context = this.getContext ? this.getContext() : getContext();
             const floorElement = $('#memory_chat_floor_count');
-            if (!context?.chat) { floorElement.text('無聊天'); return; }
+            if (!context?.chat) { floorElement.text(tSummary('noChatLabel')); return; }
             const totalMessages = context.chat.length;
             const visibleMessages = context.chat.filter(msg => !msg.is_system).length;
             const latestFloor = totalMessages > 0 ? totalMessages - 1 : 0;
             floorElement.text(visibleMessages === totalMessages
-                ? `樓層 #${latestFloor} (共${totalMessages}條)`
-                : `樓層 #${latestFloor} (${visibleMessages}/${totalMessages}條)`);
+                ? tSummary('floorStatusAll', { floor: latestFloor, total: totalMessages })
+                : tSummary('floorStatusPartial', { floor: latestFloor, visible: visibleMessages, total: totalMessages }));
         } catch (error) {
-            $('#memory_chat_floor_count').text('錯誤');
+            $('#memory_chat_floor_count').text(tSummary('errorLabel'));
         }
     }
 
@@ -3186,27 +4182,27 @@ export class MemoryUI {
         const previewRange = this.calculateAutoSummaryRange(nextTriggerFloor, summarizeCount, retainFloors);
         if (!previewRange) {
             $('#memory_auto_summarize_retain_hint').text(
-                `保留 ${retainFloors} 層（觸發時若可總結範圍不足則跳過）`,
+                tSummary('retainHintInsufficient', { retain: retainFloors }),
             );
             return;
         }
 
         if (retainFloors > 0) {
             $('#memory_auto_summarize_retain_hint').text(
-                `保留至 #${previewRange.retainBoundary}；預計總結 #${previewRange.start}–#${previewRange.end}`,
+                tSummary('retainHintBoundary', { boundary: previewRange.retainBoundary, start: previewRange.start, end: previewRange.end }),
             );
             return;
         }
 
         $('#memory_auto_summarize_retain_hint').text(
-            `預計總結 #${previewRange.start}–#${previewRange.end}`,
+            tSummary('previewRangeText', { start: previewRange.start, end: previewRange.end }),
         );
     }
 
     async editNextAutoSummarizeFloor() {
         const context = this.getContext ? this.getContext() : getContext();
         if (!context?.chat) {
-            this.toastr?.warning('無法設定：聊天上下文不可用');
+            this.toastr?.warning(tSummary('cannotSetNoContext'));
             return;
         }
 
@@ -3219,11 +4215,12 @@ export class MemoryUI {
             : (currentFloor + interval);
 
         const { callGenericPopup, POPUP_TYPE } = await import('../../../../../../popup.js');
+        const promptHtml = $('<div style="margin-bottom: 8px;"></div>').text(tSummary('nextFloorPrompt'));
         const input = await callGenericPopup(
-            '<div style="margin-bottom: 8px;">請輸入下次自動總結訊息編號（從 0 開始）</div>',
+            promptHtml,
             POPUP_TYPE.INPUT,
             String(defaultFloor),
-            { okButton: '套用', cancelButton: '取消', rows: 1 },
+            { okButton: tSummary('popupApply'), cancelButton: tSummary('popupCancelButton'), rows: 1 },
         );
 
         if (input === null || input === undefined) {
@@ -3232,7 +4229,7 @@ export class MemoryUI {
 
         const targetFloor = Number.parseInt(String(input).trim(), 10);
         if (!Number.isInteger(targetFloor) || targetFloor < 0) {
-            this.toastr?.warning('請輸入大於等於 0 的整數訊息編號');
+            this.toastr?.warning(tSummary('enterValidFloor'));
             return;
         }
 
@@ -3242,21 +4239,21 @@ export class MemoryUI {
         this.updateAutoSummarizeStatus();
 
         if (targetFloorIndex <= currentFloor) {
-            this.toastr?.info(`已設定下次自動總結樓層為 #${targetFloor}，下一次 AI 回覆時會檢查觸發。`);
+            this.toastr?.info(tSummary('nextFloorSetInfo', { floor: targetFloor }));
             return;
         }
 
-        this.toastr?.success(`已設定下次自動總結樓層為 #${targetFloor}`);
+        this.toastr?.success(tSummary('nextFloorSetSuccess', { floor: targetFloor }));
     }
 
     resetAutoSummarize() {
         const context = this.getContext ? this.getContext() : getContext();
-        if (!context?.chat) { this.toastr?.warning('無法重置：聊天上下文不可用'); return; }
+        if (!context?.chat) { this.toastr?.warning(tSummary('cannotResetNoContext')); return; }
         const currentFloor = context.chat.length - 1;
         this.setLastSummarizedFloor(currentFloor);
         this.updateAutoSummarizeStatus();
         const interval = this.getAutoSummarizeConfig().interval;
-        this.toastr?.success(`已重置！下次將在樓層 #${currentFloor + interval} 觸發總結`);
+        this.toastr?.success(tSummary('resetSuccess', { floor: currentFloor + interval }));
     }
 
     async checkAutoSummarize() {
@@ -3297,12 +4294,12 @@ export class MemoryUI {
             const context = getContext();
             if (!settings.master_enabled) return;
 
-            this.toastr?.info('開始自動總結...');
+            this.toastr?.info(tSummary('autoSummaryStarting'));
 
             const { retainFloors } = this.getAutoSummarizeConfig();
             const autoRange = this.calculateAutoSummaryRange(triggerFloor, summarizeCount, retainFloors);
             if (!autoRange) {
-                this.toastr?.info(`保留 ${retainFloors} 層，目前可總結範圍不足，跳過本次自動總結`);
+                this.toastr?.info(tSummary('autoSkipRetain', { retain: retainFloors }));
                 return;
             }
 
@@ -3312,7 +4309,7 @@ export class MemoryUI {
             const { messages, chatText, floorRange } = await this.collectSummaryChatMessages({ start: startIndex, end: endIndex });
 
             if (messages.length === 0) {
-                this.toastr?.warning('沒有找到足夠的聊天內容進行總結');
+                this.toastr?.warning(tSummary('autoNoContent'));
                 return;
             }
 
@@ -3332,17 +4329,17 @@ export class MemoryUI {
             if (result?.success) {
                 const response = result.response || '';
                 if (!response || response.trim().length < 2) {
-                    this.toastr?.error('自動總結失敗：AI 返回了空內容');
+                    this.toastr?.error(tSummary('autoEmptyFail'));
                     this.hideLoading();
                     return;
                 }
 
-                this.addSummaryHistoryItem(response, floorRange);
+                const createdSummaryItem = this.addSummaryHistoryItem(response, floorRange);
                 this.updateSummaryHistoryCounter();
 
                 const isValidResponse = this.isValidSummaryResponse(response);
                 if (!isValidResponse) {
-                    this.toastr?.warning('自動總結返回的內容過短或無效，已跳過納入世界書');
+                    this.toastr?.warning(tSummary('autoTooShortSkip'));
                     return;
                 }
 
@@ -3353,6 +4350,8 @@ export class MemoryUI {
                     await this.createWorldBook(response, floorRange);
                 }
 
+                this.applyMemoryBankAutoAdd(createdSummaryItem);
+
                 this.setLastSummarizedFloor(triggerFloor);
                 this.toastr?.success(tSummary('autoSummaryDone', { start: startIndex, end: endIndex }));
                 this.updateAutoSummarizeStatus();
@@ -3360,10 +4359,146 @@ export class MemoryUI {
             }
         } catch (error) {
             console.error('[MemoryUI] 自動總結失敗:', error);
-            this.toastr?.error('自動總結失敗: ' + error.message);
+            this.toastr?.error(tSummary('autoFailed', { message: error.message }));
             this.hideLoading();
         } finally {
             this.isAutoSummarizing = false;
+        }
+    }
+
+    // ===== 壓縮總結 =====
+
+    /**
+     * 將多則記憶條目送交 API 二度壓縮，成功後建立一筆新條目（樓層範圍為被壓縮條目的聯集），並關閉原始條目。
+     * 送出順序：壓縮總結提示詞 → 條目內容（僅文字，依 Order 由小到大）。
+     * @returns {Promise<object|null>} 新建立的條目；失敗或取消時回傳 null
+     */
+    async compressSummaryEntries(targetItems = []) {
+        if (this.isProcessing) {
+            this.toastr?.warning(tSummary('compressBusyWarn'));
+            return null;
+        }
+
+        if (!this.settings?.master_enabled) {
+            this.toastr?.warning(tSummary('masterDisabledWarn'));
+            return null;
+        }
+
+        const sources = sortItemsByOrder(targetItems.filter(item => String(item?.text || '').trim()));
+        if (sources.length === 0) {
+            this.toastr?.warning(tSummary('compressNothingToSend'));
+            return null;
+        }
+
+        const snapshot = this.getActiveChatMetadataSnapshot();
+        this.isProcessing = true;
+
+        try {
+            const placeholder = `__SE_COMPRESS_CONTENT_${Date.now().toString(36)}__`;
+            const macroContext = await this.buildPromptMacroContext({ messages: [], floorRange: null, chatText: '' });
+            macroContext[COMPRESS_CONTENT_MACRO_KEY] = placeholder;
+
+            const compressTemplate = normalizeCompressPrompt(this.getMemoryBankConfig().compressPrompt);
+            const renderedPrompt = this.renderSummaryTemplate(macroContext, compressTemplate);
+            const prompt = composeCompressPrompt(renderedPrompt, buildCompressContent(sources), placeholder);
+
+            const resolvedApiSelection = this.resolveApiSourceSelection();
+            const apiConfig = this.getApiConfig(resolvedApiSelection);
+
+            this.toastr?.info(tSummary('compressStart', { count: sources.length }));
+            const result = await this.sendSummaryRequest(prompt, {
+                apiSource: resolvedApiSelection.apiSource,
+                apiConfig,
+            });
+
+            const responseText = String(result?.response || '').trim();
+            if (!result?.success || !responseText) {
+                this.toastr?.warning(tSummary('summaryEmptyWarn'));
+                return null;
+            }
+
+            if (!this.canPersistChatMetadata(snapshot)) {
+                this.toastr?.warning(tSummary('compressChatChangedWarn'));
+                return null;
+            }
+
+            const created = this.addSummaryHistoryItem(responseText, mergeFloorRanges(sources));
+            if (!created) {
+                return null;
+            }
+
+            this.applyMemoryBankAutoAdd(created);
+
+            // 壓縮結果沿用原始條目中最前面的 Order，原始條目關閉但保留，方便日後還原
+            const sourceIds = new Set(sources.map(item => item.id));
+            const minOrder = Math.min(...sources.map(item => (Number.isFinite(item.order) ? item.order : 100)));
+            const now = Date.now();
+            const nextHistory = this.getSummaryHistory().map(item => {
+                if (item.id === created.id) {
+                    return { ...item, order: minOrder };
+                }
+                if (sourceIds.has(item.id)) {
+                    return { ...item, included: false, bankEnabled: false, updatedAt: now };
+                }
+                return item;
+            });
+            this.saveSummaryHistory(nextHistory);
+
+            this.toastr?.success(tSummary('compressDone', {
+                count: sources.length,
+                label: this.getSummaryHistoryFloorLabel(created),
+            }));
+            return created;
+        } catch (error) {
+            console.error('[MemoryUI] 壓縮總結失敗:', error);
+            this.toastr?.error(tSummary('compressFailed', { message: error.message }));
+            return null;
+        } finally {
+            this.isProcessing = false;
+        }
+    }
+
+    // ===== 樓層綁定（分支聊天） =====
+
+    /**
+     * 分支／檢查點聊天會完整繼承父聊天的記憶條目；開啟時移除綁定樓層已不存在的條目
+     * （例如在 #20 分支：#0-#20 保留，#20-#40 移除）。同一個聊天只處理一次。
+     */
+    adoptBranchSummaryHistory() {
+        try {
+            if (!chat_metadata?.main_chat) {
+                return false;
+            }
+
+            const context = this.getContext ? this.getContext() : getContext();
+            const chatLength = Array.isArray(context?.chat) ? context.chat.length : 0;
+            if (chatLength === 0) {
+                return false;
+            }
+
+            const marker = `${chat_metadata.integrity || ''}|${this.normalizeChatId(context?.chatId || context?.getCurrentChatId?.())}`;
+            if (this.getFromChatMetadata(CHAT_META_BRANCH_BINDING_KEY) === marker) {
+                return false;
+            }
+
+            const { kept, removed } = pruneItemsForBranch(this.getSummaryHistory(), chatLength);
+            this.saveSummaryHistory(kept);
+
+            const lastSummarized = this.getLastSummarizedFloor();
+            if (Number.isInteger(lastSummarized) && lastSummarized > chatLength - 1) {
+                this.setLastSummarizedFloor(chatLength - 1);
+            }
+
+            this.saveToChatMetadata(CHAT_META_BRANCH_BINDING_KEY, marker);
+            this.queueChatMetadataPersist();
+
+            if (removed > 0) {
+                this.toastr?.info(tSummary('branchEntriesPrunedToast', { count: removed }));
+            }
+            return removed > 0;
+        } catch (error) {
+            console.warn('[MemoryUI] 分支聊天條目樓層綁定處理失敗:', error);
+            return false;
         }
     }
 
@@ -3379,7 +4514,7 @@ export class MemoryUI {
             for (let i = 0; i < context.chat.length; i++) {
                 const msg = context.chat[i];
                 const inRange = (!msg.is_user && i >= startIndex && i <= endIndex) ||
-                               (msg.is_user && i >= Math.max(0, startIndex - 1) && i <= endIndex);
+                    (msg.is_user && i >= Math.max(0, startIndex - 1) && i <= endIndex);
                 if (inRange) {
                     hideCount++;
                     $(`#chat .mes[mesid="${i}"]`).attr('is_system', 'true');
@@ -3388,10 +4523,10 @@ export class MemoryUI {
 
             if (hideCount > 0) {
                 if (typeof this.refreshSwipeButtons === 'function') this.refreshSwipeButtons();
-                this.toastr?.info(`已暫時隱藏 ${hideCount} 條消息（僅本次介面，不寫入聊天檔）`);
+                this.toastr?.info(tSummary('hideFloorsToast', { count: hideCount }));
             }
         } catch (error) {
-            this.toastr?.error('隱藏樓層失敗: ' + error.message);
+            this.toastr?.error(tSummary('hideFloorsFailed', { message: error.message }));
         }
     }
 
@@ -3405,6 +4540,16 @@ export class MemoryUI {
         $('#memory_st_connection_refresh_profiles').off('click');
         $('#memory_output_copy').off('click');
         $('#memory_view_summary_history').off('click');
+        $('#memory_bank_button_settings').off('click');
+        $('#memory_indep_auto_add').off('change');
+        $('#memory_bank_position').off('change');
+        $('#memory_bank_depth').off('change input');
+        $('#memory_bank_prefix').off('change input');
+        $('#memory_compress_prompt').off('change input');
+        $('#reset_memory_compress_prompt').off('click');
+        $('#memory_bank_create_primary_keyword').off('change input');
+        $('#memory_bank_primary_keyword').off('change input');
+        $('#memory_bank_entry_state').off('change input');
         $('#memory_reset_defaults').off('click');
         $('#memory_clear_chat_cache').off('click');
         $('#reset_memory_summary_format').off('click');
