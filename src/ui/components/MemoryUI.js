@@ -1771,6 +1771,12 @@ export class MemoryUI {
                     .toggle(bankInjectionEnabled);
                 $headerLeft.append($orderProbabilityFields);
 
+                // 由 ST 全域的 .editor_maximize 處理器依 data-for 開啟大版面編輯器，輸入內容會回寫原 textarea 並觸發 input
+                const textareaId = `memory_bank_entry_text_${String(item.id).replace(/[^\w-]/g, '_')}`;
+                const $expandEditorButton = $('<button type="button" class="menu_button menu_button_icon summarize-summary-history-action-button editor_maximize"><i class="fa-solid fa-maximize"></i></button>')
+                    .attr({ 'data-for': textareaId, title: tSummary('expandEditorTitle'), 'aria-label': tSummary('expandEditorTitle') });
+                $headerLeft.append($expandEditorButton);
+
                 const applyOrderInput = () => {
                     const parsed = Number.parseInt($orderInput.val(), 10);
                     item.order = Number.isFinite(parsed) ? parsed : 100;
@@ -1786,7 +1792,7 @@ export class MemoryUI {
                 $probabilityInput.on('change', () => { applyProbabilityInput(); flushPersist(item); });
 
                 const $textarea = $('<textarea class="text_pole summarize-summary-history-text" rows="5"></textarea>')
-                    .attr('data-summary-id', item.id)
+                    .attr({ id: textareaId, 'data-summary-id': item.id })
                     .val(item.text || '');
 
                 const $keywordSettings = $(`
@@ -1902,8 +1908,12 @@ export class MemoryUI {
                     refreshTokenFromTextarea().catch(reportTokenRefreshFailure);
                 });
 
-                if (!isCollapsed(item)) {
-                    $card.append($textarea, $keywordRow);
+                // 收合時仍保留（隱藏的）textarea，放大編輯器需要它存在於 DOM
+                $card.append($textarea);
+                if (isCollapsed(item)) {
+                    $textarea.hide();
+                } else {
+                    $card.append($keywordRow);
                 }
 
                 $list.append($card);

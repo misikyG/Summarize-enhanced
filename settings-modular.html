@@ -489,14 +489,14 @@
                     <i class="fa-solid fa-rotate-left"></i>
                   </button>
                 </div>
-                <textarea id="memory_compress_prompt" class="text_pole" rows="8"
-                  style="width: 100%; margin-top: 4px; resize: vertical;"></textarea>
+                <textarea id="memory_compress_prompt" class="text_pole" rows="10"
+                  style="width: 100%; margin-top: 4px; resize: vertical; font-family: monospace; font-size: 0.75rem;"></textarea>
               </div>
             </details>
 
-            <!-- Memory Bank Prefix + Entry Rule (side by side) -->
-            <div style="display: flex; align-items: flex-start; gap: 12px; margin-top: 8px; flex-wrap: wrap;">
-              <details id="memory_bank_prefix_details" style="flex: 1 1 240px; min-width: 200px; display: none;">
+            <!-- Memory Bank Prefix + Entry Rule (stacked) -->
+            <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 8px;">
+              <details id="memory_bank_prefix_details" style="display: none;">
                 <summary><small data-i18n-text="bankPrefixRuleTitle">注入規則</small></summary>
                 <div style="margin-top: 6px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
                   <div style="display: flex; align-items: center; gap: 6px;">
@@ -524,11 +524,12 @@
                   <small data-i18n-text="bankPrefixLabel">注入前綴（選填）</small>
                 </label>
                 <textarea id="memory_bank_prefix" class="text_pole" rows="3"
-                  style="width: 100%; margin-top: 4px; resize: vertical;" data-i18n-placeholder="bankPrefixPlaceholder"
+                  style="width: 100%; margin-top: 4px; resize: vertical; font-family: monospace; font-size: 0.75rem;"
+                  data-i18n-placeholder="bankPrefixPlaceholder"
                   placeholder="以下為過往總結記憶："></textarea>
               </details>
 
-              <div id="memory_bank_entry_rule_settings" style="flex: 1 1 240px; min-width: 200px; display: none;">
+              <div id="memory_bank_entry_rule_settings" style="display: none;">
                 <details id="memory_bank_entry_rule_details">
                   <summary><small data-i18n-text="bankEntryRuleTitle">建立條目規則</small></summary>
                   <div style="margin-top: 6px;">
